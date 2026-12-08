@@ -6,7 +6,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.db import models
 from django.db.models import QuerySet
-from trivia.ai_service import _generate_ai_json
+from trivia.ai_service import BATCH_RETRY_OPTIONS, _generate_ai_json
 from trivia.constants import FACT_BATCH_SIZE, FACT_STOCK_LIMIT
 from trivia.models import Country, CountryFunFact
 
@@ -46,7 +46,11 @@ class Command(BaseCommand):
         """
 
         try:
-            result_json = _generate_ai_json(prompt, temperature=0.8)
+            result_json = _generate_ai_json(
+                prompt,
+                temperature=0.8,
+                retry_options=BATCH_RETRY_OPTIONS,
+            )
 
             for country in countries_to_process:
                 if country.name in result_json:

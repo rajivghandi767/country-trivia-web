@@ -18,6 +18,19 @@ CAPITAL_MAP_CACHE_TTL: Final[int] = 86400  # 24 hours
 MAX_ISSUE_NOTE_LENGTH: Final[int] = 1000
 DISCORD_TIMEOUT_SECONDS: Final[int] = 10
 
+# Gemini SDK HTTP Retry Policies (Web stays bounded inside Gunicorn's 30s timeout; Batch retries patiently)
+GEMINI_WEB_RETRY_ATTEMPTS: Final[int] = 3
+GEMINI_WEB_RETRY_INITIAL_DELAY: Final[float] = 0.5
+GEMINI_WEB_RETRY_MAX_DELAY: Final[float] = 2.0
+GEMINI_WEB_RETRY_EXP_BASE: Final[float] = 2.0
+GEMINI_WEB_RETRY_JITTER: Final[float] = 0.5
+
+GEMINI_BATCH_RETRY_ATTEMPTS: Final[int] = 5
+GEMINI_BATCH_RETRY_INITIAL_DELAY: Final[float] = 2.0
+GEMINI_BATCH_RETRY_MAX_DELAY: Final[float] = 30.0
+GEMINI_BATCH_RETRY_EXP_BASE: Final[float] = 2.0
+GEMINI_BATCH_RETRY_JITTER: Final[float] = 1.0
+
 # Core AI Quiz Categories
 CORE_QUIZ_TOPICS: Final[tuple[str, ...]] = (
     "Formula 1",
