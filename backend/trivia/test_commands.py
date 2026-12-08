@@ -9,13 +9,20 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
 
+from trivia.ai_service import (
+    BATCH_RETRY_OPTIONS,
+    WEB_RETRY_OPTIONS,
+    _build_gemini_client,
+    _generate_ai_json,
+)
+from trivia.constants import GEMINI_WEB_RETRY_ATTEMPTS
 from trivia.management.commands.run_scheduler import (
     _USEasternTZ,
     compute_next_run,
     execute_pipeline_once,
     post_discord_alert,
 )
-from trivia.models import Country
+from trivia.models import Country, CountryFunFact, QuizQuestion, QuizTopic
 
 
 class DataCommandTests(TestCase):
@@ -40,6 +47,176 @@ class DataCommandTests(TestCase):
         with self.assertRaises(CommandError) as ctx:
             call_command("generate_quiz_questions")
         self.assertIn("Formula 1", str(ctx.exception))
+
+    @patch("trivia.management.commands.generate_fun_facts._generate_ai_json")
+    def test_generate_fun_facts_uses_batch_retry_options(
+        self, mock_gen: MagicMock
+    ) -> None:
+        mock_gen.return_value = {
+            "Dominica": "Did you know Dominica is known as the Nature Island?"
+        }
+        call_command("generate_fun_facts")
+        self.assertEqual(
+            mock_gen.call_args.kwargs["retry_options"], BATCH_RETRY_OPTIONS
+        )
+        self.assertEqual(CountryFunFact.objects.filter(country=self.country).count(), 1)
+
+    @patch("trivia.management.commands.generate_quiz_questions._generate_ai_json")
+    def test_generate_quiz_questions_uses_batch_retry_options(
+        self, mock_gen: MagicMock
+    ) -> None:
+        mock_gen.return_value = []
+        call_command("generate_quiz_questions")
+        self.assertEqual(mock_gen.call_count, 3)
+        for call in mock_gen.call_args_list:
+            self.assertEqual(call.kwargs["retry_options"], BATCH_RETRY_OPTIONS)
+
+    @patch("trivia.management.commands.generate_quiz_questions.QUIZ_STOCK_LIMIT", 3)
+    @patch(
+        "trivia.management.commands.generate_quiz_questions.CORE_QUIZ_TOPICS",
+        ("Caribbean History",),
+    )
+    @patch("trivia.management.commands.generate_quiz_questions._generate_ai_json")
+    def test_generate_quiz_questions_preserves_pool_on_api_failure_at_stock_limit(
+        self, mock_gen: MagicMock
+    ) -> None:
+        topic = QuizTopic.objects.create(name="Caribbean History")
+        for idx in range(1, 4):
+            QuizQuestion.objects.create(
+                topic=topic,
+                question_text=f"Q{idx}",
+                options=["A", "B", "C", "D"],
+                correct_answer="A",
+                fun_fact=f"Fact {idx}",
+            )
+
+        mock_gen.side_effect = RuntimeError("503 UNAVAILABLE")
+        with self.assertRaises(CommandError):
+            call_command("generate_quiz_questions")
+
+        remaining = list(
+            topic.questions.order_by("id").values_list("question_text", flat=True)
+        )
+        self.assertEqual(remaining, ["Q1", "Q2", "Q3"])
+
+    @patch("trivia.management.commands.generate_quiz_questions.QUIZ_STOCK_LIMIT", 3)
+    @patch(
+        "trivia.management.commands.generate_quiz_questions.CORE_QUIZ_TOPICS",
+        ("Caribbean History",),
+    )
+    @patch("trivia.management.commands.generate_quiz_questions._generate_ai_json")
+    def test_generate_quiz_questions_rotates_exact_overflow_after_deduplication(
+        self, mock_gen: MagicMock
+    ) -> None:
+        topic = QuizTopic.objects.create(name="Caribbean History")
+        for idx in range(1, 4):
+            QuizQuestion.objects.create(
+                topic=topic,
+                question_text=f"Q{idx}",
+                options=["A", "B", "C", "D"],
+                correct_answer="A",
+                fun_fact=f"Fact {idx}",
+            )
+
+        mock_gen.return_value = [
+            {
+                "question": "Q3",  # existing duplicate in DB
+                "options": ["A", "B", "C", "D"],
+                "correctAnswer": "A",
+                "funFact": "Fact 3",
+            },
+            {
+                "question": "Q4",
+                "options": ["A", "B", "C", "D"],
+                "correctAnswer": "B",
+                "funFact": "Fact 4",
+            },
+            {
+                "question": "Q4",  # duplicate within same AI batch
+                "options": ["A", "B", "C", "D"],
+                "correctAnswer": "B",
+                "funFact": "Fact 4",
+            },
+            {
+                "question": "Q5",
+                "options": ["A", "B", "C", "D"],
+                "correctAnswer": "C",
+                "funFact": "Fact 5",
+            },
+        ]
+
+        call_command("generate_quiz_questions")
+
+        remaining = list(
+            topic.questions.order_by("id").values_list("question_text", flat=True)
+        )
+        self.assertEqual(remaining, ["Q3", "Q4", "Q5"])
+
+    @patch("trivia.management.commands.generate_quiz_questions.QUIZ_STOCK_LIMIT", 2)
+    @patch(
+        "trivia.management.commands.generate_quiz_questions.CORE_QUIZ_TOPICS",
+        ("Formula 1",),
+    )
+    @patch("trivia.management.commands.generate_quiz_questions._generate_ai_json")
+    def test_generate_quiz_questions_rejects_non_list_json_without_mutating_pool(
+        self, mock_gen: MagicMock
+    ) -> None:
+        topic = QuizTopic.objects.create(name="Formula 1")
+        for idx in range(1, 3):
+            QuizQuestion.objects.create(
+                topic=topic,
+                question_text=f"Q{idx}",
+                options=["A", "B", "C", "D"],
+                correct_answer="A",
+                fun_fact=f"Fact {idx}",
+            )
+
+        mock_gen.return_value = {"unexpected": "dict"}
+        with self.assertRaises(CommandError):
+            call_command("generate_quiz_questions")
+
+        self.assertEqual(topic.questions.count(), 2)
+
+
+class AIServiceRetryTests(TestCase):
+    def test_build_gemini_client_configures_bounded_web_retries(self) -> None:
+        client = _build_gemini_client("test-api-key")
+        self.assertEqual(
+            client._api_client._http_options.retry_options, WEB_RETRY_OPTIONS
+        )
+        self.assertEqual(
+            getattr(client._api_client._retry.stop, "max_attempt_number", None),
+            GEMINI_WEB_RETRY_ATTEMPTS,
+        )
+
+    @patch("trivia.ai_service.gemini_client")
+    def test_generate_ai_json_forwards_per_request_retry_options(
+        self, mock_client: MagicMock
+    ) -> None:
+        mock_response = MagicMock()
+        mock_response.text = '[{"question": "Q1"}]'
+        mock_client.models.generate_content.return_value = mock_response
+
+        result = _generate_ai_json("prompt", retry_options=BATCH_RETRY_OPTIONS)
+
+        self.assertEqual(result, [{"question": "Q1"}])
+        config = mock_client.models.generate_content.call_args.kwargs["config"]
+        self.assertIsNotNone(config.http_options)
+        self.assertEqual(config.http_options.retry_options, BATCH_RETRY_OPTIONS)
+
+    @patch("trivia.ai_service.gemini_client")
+    def test_generate_ai_json_uses_client_default_retries_when_not_overridden(
+        self, mock_client: MagicMock
+    ) -> None:
+        mock_response = MagicMock()
+        mock_response.text = '{"ok": true}'
+        mock_client.models.generate_content.return_value = mock_response
+
+        result = _generate_ai_json("prompt")
+
+        self.assertEqual(result, {"ok": True})
+        config = mock_client.models.generate_content.call_args.kwargs["config"]
+        self.assertIsNone(config.http_options)
 
 
 class SchedulerTests(TestCase):

@@ -3,9 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
-from trivia.ai_service import _generate_ai_json
+from django.db import transaction
+from trivia.ai_service import BATCH_RETRY_OPTIONS, _generate_ai_json
 from trivia.constants import CORE_QUIZ_TOPICS, QUIZ_BATCH_SIZE, QUIZ_STOCK_LIMIT
 from trivia.models import QuizQuestion, QuizTopic
+
+REQUIRED_QUESTION_KEYS = ("question", "options", "correctAnswer", "funFact")
 
 
 class Command(BaseCommand):
@@ -20,19 +23,10 @@ class Command(BaseCommand):
 
             current_count = topic.questions.count()
 
-            # Rolling Refresh: If we are at or above the limit, delete the oldest batch
             if current_count >= QUIZ_STOCK_LIMIT:
                 self.stdout.write(
-                    f"♻️ Stock limit reached ({QUIZ_STOCK_LIMIT}) for {topic_name}. Rotating oldest {QUIZ_BATCH_SIZE} questions..."
+                    f"♻️ Stock limit reached ({current_count}/{QUIZ_STOCK_LIMIT}) for {topic_name}. Generating replacement batch..."
                 )
-
-                # Fetch the IDs of the oldest questions
-                oldest_questions = topic.questions.order_by("created_at").values_list(
-                    "id", flat=True
-                )[:QUIZ_BATCH_SIZE]
-
-                # Delete them to make room for the new batch
-                QuizQuestion.objects.filter(id__in=list(oldest_questions)).delete()
             else:
                 self.stdout.write(
                     f"📈 {topic_name} stock at {current_count}/{QUIZ_STOCK_LIMIT}. Generating more..."
@@ -52,25 +46,67 @@ class Command(BaseCommand):
             """
 
             try:
-                quiz_data = _generate_ai_json(prompt, temperature=0.7, max_tokens=6000)
+                quiz_data = _generate_ai_json(
+                    prompt,
+                    temperature=0.7,
+                    max_tokens=6000,
+                    retry_options=BATCH_RETRY_OPTIONS,
+                )
+                if not isinstance(quiz_data, list):
+                    raise ValueError(
+                        f"Expected a JSON list of quiz questions, got {type(quiz_data).__name__}"
+                    )
 
-                saved = 0
+                candidate_items: list[dict[str, Any]] = []
+                seen_questions: set[str] = set()
                 for item in quiz_data:
                     if not isinstance(item, dict):
                         continue
-                    # Deduplication check
-                    if not QuizQuestion.objects.filter(
-                        topic=topic, question_text=item["question"]
-                    ).exists():
-                        QuizQuestion.objects.create(
-                            topic=topic,
-                            question_text=item["question"],
-                            options=item["options"],
-                            correct_answer=item["correctAnswer"],
-                            fun_fact=item["funFact"],
-                        )
-                        saved += 1
+                    if not all(key in item for key in REQUIRED_QUESTION_KEYS):
+                        continue
+                    question_text = item["question"]
+                    if not isinstance(question_text, str) or question_text in seen_questions:
+                        continue
+                    seen_questions.add(question_text)
+                    candidate_items.append(item)
 
+                # Rotate oldest questions only after generation succeeds, keeping DB pool intact on errors
+                with transaction.atomic():
+                    existing_texts = set(
+                        topic.questions.filter(
+                            question_text__in=seen_questions
+                        ).values_list("question_text", flat=True)
+                    )
+                    new_items = [
+                        item
+                        for item in candidate_items
+                        if item["question"] not in existing_texts
+                    ][:QUIZ_STOCK_LIMIT]
+
+                    if new_items:
+                        live_count = topic.questions.count()
+                        overflow = max(0, live_count + len(new_items) - QUIZ_STOCK_LIMIT)
+                        if overflow > 0:
+                            self.stdout.write(
+                                f"♻️ Rotating oldest {overflow} questions for {topic_name}..."
+                            )
+                            oldest_ids = list(
+                                topic.questions.order_by("created_at", "id").values_list(
+                                    "id", flat=True
+                                )[:overflow]
+                            )
+                            QuizQuestion.objects.filter(id__in=oldest_ids).delete()
+
+                        for item in new_items:
+                            QuizQuestion.objects.create(
+                                topic=topic,
+                                question_text=item["question"],
+                                options=item["options"],
+                                correct_answer=item["correctAnswer"],
+                                fun_fact=item["funFact"],
+                            )
+
+                saved = len(new_items)
                 self.stdout.write(
                     self.style.SUCCESS(
                         f"✅ Saved {saved} new questions for {topic_name}"

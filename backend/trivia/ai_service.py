@@ -5,6 +5,16 @@ from trivia.constants import (
     COMMON_COUNTRY_ALIASES,
     COUNTRY_ALIASES_GROUPED,
     FUZZY_MATCH_THRESHOLD,
+    GEMINI_BATCH_RETRY_ATTEMPTS,
+    GEMINI_BATCH_RETRY_EXP_BASE,
+    GEMINI_BATCH_RETRY_INITIAL_DELAY,
+    GEMINI_BATCH_RETRY_JITTER,
+    GEMINI_BATCH_RETRY_MAX_DELAY,
+    GEMINI_WEB_RETRY_ATTEMPTS,
+    GEMINI_WEB_RETRY_EXP_BASE,
+    GEMINI_WEB_RETRY_INITIAL_DELAY,
+    GEMINI_WEB_RETRY_JITTER,
+    GEMINI_WEB_RETRY_MAX_DELAY,
     QUIZ_QUESTION_COUNT,
 )
 from trivia.models import QuizTopic, CountryFunFact, Country
@@ -15,7 +25,7 @@ import logging
 import json
 import re
 import hashlib
-from typing import Any, cast
+from typing import Any
 from django.core.cache import cache
 from rapidfuzz import fuzz
 
@@ -36,6 +46,31 @@ else:
 
 logger.info(f"AI Service Initialized. Using model: {ACTIVE_MODEL_NAME}")
 
+WEB_RETRY_OPTIONS = types.HttpRetryOptions(
+    attempts=GEMINI_WEB_RETRY_ATTEMPTS,
+    initial_delay=GEMINI_WEB_RETRY_INITIAL_DELAY,
+    max_delay=GEMINI_WEB_RETRY_MAX_DELAY,
+    exp_base=GEMINI_WEB_RETRY_EXP_BASE,
+    jitter=GEMINI_WEB_RETRY_JITTER,
+)
+
+BATCH_RETRY_OPTIONS = types.HttpRetryOptions(
+    attempts=GEMINI_BATCH_RETRY_ATTEMPTS,
+    initial_delay=GEMINI_BATCH_RETRY_INITIAL_DELAY,
+    max_delay=GEMINI_BATCH_RETRY_MAX_DELAY,
+    exp_base=GEMINI_BATCH_RETRY_EXP_BASE,
+    jitter=GEMINI_BATCH_RETRY_JITTER,
+)
+
+
+def _build_gemini_client(key: str) -> genai.Client:
+    """Instantiate a Gemini API client with bounded default retry options."""
+    return genai.Client(
+        api_key=key,
+        http_options=types.HttpOptions(retry_options=WEB_RETRY_OPTIONS),
+    )
+
+
 # Configure the Gemini API
 api_key = os.getenv("GEMINI_API_KEY")
 gemini_client: genai.Client | None = None
@@ -45,7 +80,7 @@ if not api_key:
     )
 else:
     try:
-        gemini_client = genai.Client(api_key=api_key)
+        gemini_client = _build_gemini_client(api_key)
     except Exception as e:
         logger.error(f"Failed to configure Gemini AI: {e}")
 
@@ -92,7 +127,12 @@ def get_all_capitals_map() -> dict[str, list[str]]:
 
 
 
-def _generate_ai_json(prompt: str, temperature: float = 0.0, max_tokens: int = 4096) -> dict[str, Any]:
+def _generate_ai_json(
+    prompt: str,
+    temperature: float = 0.0,
+    max_tokens: int = 4096,
+    retry_options: types.HttpRetryOptions | None = None,
+) -> Any:
     """
     Centralized helper to interact with the Gemini API and return parsed JSON.
     
@@ -100,19 +140,27 @@ def _generate_ai_json(prompt: str, temperature: float = 0.0, max_tokens: int = 4
     - Consistency: Enforces the same generation config (like enforcing JSON output) across all AI calls.
     - Error Handling: Centralizes the stripping of markdown code blocks (` ```json `) which LLMs often prepend
       even when instructed to return raw JSON.
+    - Resilience: Supports per-request retry policy overrides (e.g. patient exponential backoff for offline
+      scheduler batches while keeping interactive web requests bounded).
       
     How it works:
     - Configures Gemini to use `application/json` as the `response_mime_type`.
-    - Generates the text, strips markdown artifacts, and safely parses the string into a Python dictionary.
+    - Generates the text, strips markdown artifacts, and safely parses the string into a Python object.
     """
     if gemini_client is None:
         raise RuntimeError("Gemini AI client is not configured.")
+    http_options = (
+        types.HttpOptions(retry_options=retry_options)
+        if retry_options is not None
+        else None
+    )
     generation_config = types.GenerateContentConfig(
         temperature=temperature,
         top_p=1.0,
         top_k=1.0,
         max_output_tokens=max_tokens,
         response_mime_type="application/json",
+        http_options=http_options,
     )
     response = gemini_client.models.generate_content(
         model=str(ACTIVE_MODEL_NAME),
@@ -120,7 +168,7 @@ def _generate_ai_json(prompt: str, temperature: float = 0.0, max_tokens: int = 4
         config=generation_config,
     )
     response_text = (response.text or "").strip().replace("```json", "").replace("```", "")
-    return cast(dict[str, Any], json.loads(response_text))
+    return json.loads(response_text)
 
 
 
