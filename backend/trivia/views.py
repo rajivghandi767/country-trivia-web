@@ -112,6 +112,7 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
             )
 
         # Dispatch grading based on mode to keep the view thin.
+        result: ai_service.CapitalGradeResult | ai_service.CountryGradeResult
         if game_mode == GameMode.CAPITAL:
             result = ai_service.grade_capital_answer(
                 country.name, country.capital, user_answer

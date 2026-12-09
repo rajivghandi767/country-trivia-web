@@ -1,9 +1,8 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { API_CACHE_TTL_MS } from "@/constants";
 import { ApiResponse } from "@/types";
 
-// Simple in-memory cache
 const apiCache: Record<string, { data: unknown; timestamp: number }> = {};
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes in milliseconds
 
 function isPaginatedResponse<T>(val: unknown): val is { results: T } {
   return (
@@ -19,99 +18,100 @@ function useApi<T>(
   dependencies: React.DependencyList = [],
   options: { cacheKey?: string; cacheTTL?: number; skip?: boolean } = {},
 ) {
+  const { cacheKey, cacheTTL = API_CACHE_TTL_MS, skip = false } = options;
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(!options.skip);
+  const [isLoading, setIsLoading] = useState(!skip);
+
   const apiCallRef = useRef(apiCall);
-
-  const fetchData = async (skipCache = false) => {
-    const { cacheKey, cacheTTL = CACHE_TTL } = options;
-
-    setIsLoading(true);
-    setError(null);
-
-    // Check cache if we have a cache key and aren't skipping cache
-    if (cacheKey && !skipCache) {
-      const cached = apiCache[cacheKey];
-      if (cached && Date.now() - cached.timestamp < cacheTTL) {
-        setData(cached.data as T);
-        setIsLoading(false);
-        return;
-      }
-    }
-
-    try {
-      const result = await apiCallRef.current();
-
-      if (result.error) {
-        throw new Error(result.error);
-      }
-
-      const payload: unknown = result.data;
-      const resolvedData = isPaginatedResponse<T>(payload)
-        ? payload.results
-        : (result.data as T);
-      setData(resolvedData);
-
-      // Store in cache if we have a cache key
-      if (cacheKey) {
-        apiCache[cacheKey] = {
-          data: resolvedData,
-          timestamp: Date.now(),
-        };
-      }
-    } catch (err) {
-      if (import.meta.env.DEV) {
-        console.error("Error in API call:", err);
-      }
-      setError(
-        err instanceof Error ? err.message : "An unknown error occurred",
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
+  const isMountedRef = useRef(true);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
     apiCallRef.current = apiCall;
   }, [apiCall]);
 
   useEffect(() => {
-    // If skip is true, don't fetch
-    if (options.skip) {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const fetchData = useCallback(
+    async (skipCache = false) => {
+      const requestId = ++requestIdRef.current;
+      setIsLoading(true);
+      setError(null);
+
+      if (cacheKey && !skipCache) {
+        const cached = apiCache[cacheKey];
+        if (cached && Date.now() - cached.timestamp < cacheTTL) {
+          if (isMountedRef.current && requestIdRef.current === requestId) {
+            setData(cached.data as T);
+            setIsLoading(false);
+          }
+          return;
+        }
+      }
+
+      try {
+        const result = await apiCallRef.current();
+        if (!isMountedRef.current || requestIdRef.current !== requestId) {
+          return;
+        }
+
+        if (result.error) {
+          throw new Error(result.error);
+        }
+
+        const payload: unknown = result.data;
+        const resolvedData = isPaginatedResponse<T>(payload)
+          ? payload.results
+          : (result.data as T);
+        setData(resolvedData);
+
+        if (cacheKey) {
+          apiCache[cacheKey] = {
+            data: resolvedData,
+            timestamp: Date.now(),
+          };
+        }
+      } catch (err) {
+        if (!isMountedRef.current || requestIdRef.current !== requestId) {
+          return;
+        }
+        if (import.meta.env.DEV) {
+          console.error("Error in API call:", err);
+        }
+        setError(
+          err instanceof Error ? err.message : "An unknown error occurred",
+        );
+      } finally {
+        if (isMountedRef.current && requestIdRef.current === requestId) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [cacheKey, cacheTTL],
+  );
+
+  useEffect(() => {
+    if (skip) {
+      requestIdRef.current += 1;
       setIsLoading(false);
       return;
     }
 
-    let isMounted = true;
-    
-    const execute = async () => {
-      if (!isMounted) return;
+    void fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps, @eslint-react/exhaustive-deps
+  }, [...dependencies, skip, fetchData]);
 
-      try {
-        await fetchData();
-      } catch (err) {
-        if (isMounted && import.meta.env.DEV) {
-          console.error('Error in API call setup:', err);
-        }
-      }
-    };
-
-    void execute();
-
-    // Cleanup function to prevent state updates after unmount
-    return () => {
-      isMounted = false;
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps, @eslint-react/exhaustive-deps
-  }, [...dependencies, options.skip]);
-
-  return { 
-    data, 
-    error, 
-    isLoading, 
-    refetch: (skipCache = true) => fetchData(skipCache) 
+  return {
+    data,
+    error,
+    isLoading,
+    refetch: (skipCache = true) => fetchData(skipCache),
   };
 }
 

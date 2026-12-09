@@ -28,10 +28,31 @@ FACT_BATCH_SIZE: Final[int] = 25
 QUIZ_STOCK_LIMIT: Final[int] = 500
 QUIZ_BATCH_SIZE: Final[int] = 15
 
-# Cache TTLs (in seconds) & Validation Limits
+# Cache Keys, TTLs (in seconds) & Validation Limits
+ALL_CAPITALS_MAP_CACHE_KEY: Final[str] = "all_capitals_map"
+AI_CAPITAL_CACHE_KEY_PREFIX: Final[str] = "ai_capital"
+AI_COUNTRY_CACHE_KEY_PREFIX: Final[str] = "ai_country"
 CAPITAL_MAP_CACHE_TTL: Final[int] = 86400  # 24 hours
 MAX_ISSUE_NOTE_LENGTH: Final[int] = 1000
 DISCORD_TIMEOUT_SECONDS: Final[int] = 10
+DISCORD_SUCCESS_COLOR: Final[int] = 0x2ECC71
+DISCORD_FAIL_COLOR: Final[int] = 0xE74C3C
+
+# LLM Generation Parameters
+AI_KNOWLEDGE_CUTOFF: Final[str] = "January 2025"
+AI_GRADING_TEMPERATURE: Final[float] = 0.0
+AI_GRADING_MAX_TOKENS: Final[int] = 512
+AI_DEFAULT_MAX_TOKENS: Final[int] = 4096
+AI_FUN_FACT_TEMPERATURE: Final[float] = 0.7
+AI_BATCH_FACT_TEMPERATURE: Final[float] = 0.8
+AI_QUIZ_BATCH_MAX_TOKENS: Final[int] = 6000
+AI_TOP_P: Final[float] = 1.0
+AI_TOP_K: Final[float] = 1.0
+JIT_FUN_FACT_COUNT: Final[int] = 3
+
+# In-App Scheduler Schedule (America/New_York)
+SCHEDULER_TARGET_HOUR: Final[int] = 2
+SCHEDULER_TARGET_MINUTE: Final[int] = 30
 
 # Gemini SDK HTTP Retry Policies (Web stays bounded inside Gunicorn's 30s timeout; Batch retries patiently)
 GEMINI_WEB_RETRY_ATTEMPTS: Final[int] = 3

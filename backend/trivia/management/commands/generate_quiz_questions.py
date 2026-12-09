@@ -5,7 +5,14 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from trivia.ai_service import BATCH_RETRY_OPTIONS, _generate_ai_json
-from trivia.constants import CORE_QUIZ_TOPICS, QUIZ_BATCH_SIZE, QUIZ_STOCK_LIMIT
+from trivia.constants import (
+    AI_FUN_FACT_TEMPERATURE,
+    AI_KNOWLEDGE_CUTOFF,
+    AI_QUIZ_BATCH_MAX_TOKENS,
+    CORE_QUIZ_TOPICS,
+    QUIZ_BATCH_SIZE,
+    QUIZ_STOCK_LIMIT,
+)
 from trivia.models import QuizQuestion, QuizTopic
 
 REQUIRED_QUESTION_KEYS = ("question", "options", "correctAnswer", "funFact")
@@ -38,7 +45,7 @@ class Command(BaseCommand):
             Generate a JSON list of EXACTLY {QUIZ_BATCH_SIZE} unique multiple-choice trivia questions for {topic_name}.
             STRICT QUALITY REQUIREMENTS:
             1. DIVERSITY: Mix easy, medium, and challenging questions. 
-            2. FACT CHECK: Use historical/static data (Knowledge Cutoff Jan 2025).
+            2. FACT CHECK: Use historical/static data (Knowledge Cutoff {AI_KNOWLEDGE_CUTOFF}).
             3. FORMAT: [{{"question": "...", "options": ["A", "B", "C", "D"], "correctAnswer": "...", "funFact": "..."}}]
             
             CRITICAL: Ensure the JSON is perfectly formatted. Do not include stray characters or markdown blocks. 
@@ -48,8 +55,8 @@ class Command(BaseCommand):
             try:
                 quiz_data = _generate_ai_json(
                     prompt,
-                    temperature=0.7,
-                    max_tokens=6000,
+                    temperature=AI_FUN_FACT_TEMPERATURE,
+                    max_tokens=AI_QUIZ_BATCH_MAX_TOKENS,
                     retry_options=BATCH_RETRY_OPTIONS,
                 )
                 if not isinstance(quiz_data, list):
@@ -65,7 +72,21 @@ class Command(BaseCommand):
                     if not all(key in item for key in REQUIRED_QUESTION_KEYS):
                         continue
                     question_text = item["question"]
-                    if not isinstance(question_text, str) or question_text in seen_questions:
+                    options = item["options"]
+                    correct_answer = item["correctAnswer"]
+                    fun_fact = item["funFact"]
+                    if (
+                        not isinstance(question_text, str)
+                        or not question_text.strip()
+                        or question_text in seen_questions
+                        or not isinstance(options, list)
+                        or not options
+                        or not all(isinstance(opt, str) and opt.strip() for opt in options)
+                        or not isinstance(correct_answer, str)
+                        or not correct_answer.strip()
+                        or not isinstance(fun_fact, str)
+                        or not fun_fact.strip()
+                    ):
                         continue
                     seen_questions.add(question_text)
                     candidate_items.append(item)

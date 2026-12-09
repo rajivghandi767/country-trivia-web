@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 from trivia.constants import (
+    AI_CAPITAL_CACHE_KEY_PREFIX,
+    AI_COUNTRY_CACHE_KEY_PREFIX,
+    AI_DEFAULT_MAX_TOKENS,
+    AI_FUN_FACT_TEMPERATURE,
+    AI_GRADING_MAX_TOKENS,
+    AI_GRADING_TEMPERATURE,
+    AI_KNOWLEDGE_CUTOFF,
+    AI_TOP_K,
+    AI_TOP_P,
+    ALL_CAPITALS_MAP_CACHE_KEY,
     CAPITAL_MAP_CACHE_TTL,
     COMMON_COUNTRY_ALIASES,
-    COUNTRY_ALIASES_GROUPED,
     FUZZY_MATCH_THRESHOLD,
     GEMINI_BATCH_RETRY_ATTEMPTS,
     GEMINI_BATCH_RETRY_EXP_BASE,
@@ -16,6 +25,7 @@ from trivia.constants import (
     GEMINI_WEB_RETRY_JITTER,
     GEMINI_WEB_RETRY_MAX_DELAY,
     GradingMethod,
+    JIT_FUN_FACT_COUNT,
     QUIZ_QUESTION_COUNT,
 )
 from trivia.models import QuizTopic, CountryFunFact, Country
@@ -26,9 +36,37 @@ import logging
 import json
 import re
 import hashlib
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 from django.core.cache import cache
 from rapidfuzz import fuzz
+
+
+class CapitalGradeResult(TypedDict):
+    is_correct: bool
+    points_awarded: int
+    feedback_message: str
+    grading_method: GradingMethod
+    all_capitals_guessed: NotRequired[bool]
+    correct_guesses: NotRequired[list[str]]
+    incorrect_guesses: NotRequired[list[str]]
+    missed_capitals: NotRequired[list[str]]
+    shared_capital_info: NotRequired[str | list[str] | None]
+
+
+class CountryGradeResult(TypedDict):
+    is_correct: bool
+    feedback_message: str
+    grading_method: GradingMethod
+
+
+class QuizQuestionPayload(TypedDict):
+    id: int
+    question: str
+    options: list[str]
+
+
+class QuizErrorPayload(TypedDict):
+    error: str
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +145,7 @@ def get_all_capitals_map() -> dict[str, list[str]]:
     same capital city name. To avoid full table scans on the Country model for every
     grading request, the resulting dictionary is cached in Redis with a 24-hour timeout.
     """
-    capital_map: dict[str, list[str]] | None = cache.get("all_capitals_map")
+    capital_map: dict[str, list[str]] | None = cache.get(ALL_CAPITALS_MAP_CACHE_KEY)
     if capital_map is not None:
         return capital_map
 
@@ -120,7 +158,7 @@ def get_all_capitals_map() -> dict[str, list[str]]:
                 if c_name not in capital_map:
                     capital_map[c_name] = []
                 capital_map[c_name].append(country.name)
-        cache.set("all_capitals_map", capital_map, timeout=CAPITAL_MAP_CACHE_TTL)
+        cache.set(ALL_CAPITALS_MAP_CACHE_KEY, capital_map, timeout=CAPITAL_MAP_CACHE_TTL)
         return capital_map
     except Exception as e:
         logger.error(f"Error building capital map (is DB migrated?): {e}")
@@ -130,8 +168,8 @@ def get_all_capitals_map() -> dict[str, list[str]]:
 
 def _generate_ai_json(
     prompt: str,
-    temperature: float = 0.0,
-    max_tokens: int = 4096,
+    temperature: float = AI_GRADING_TEMPERATURE,
+    max_tokens: int = AI_DEFAULT_MAX_TOKENS,
     retry_options: types.HttpRetryOptions | None = None,
 ) -> Any:
     """
@@ -159,8 +197,8 @@ def _generate_ai_json(
     )
     generation_config = types.GenerateContentConfig(
         temperature=temperature,
-        top_p=1.0,
-        top_k=1.0,
+        top_p=AI_TOP_P,
+        top_k=AI_TOP_K,
         max_output_tokens=max_tokens,
         response_mime_type="application/json",
         http_options=http_options,
@@ -174,7 +212,7 @@ def _generate_ai_json(
     return json.loads(response_text)
 
 
-def _validate_capital_ai_result(raw: Any) -> dict[str, Any]:
+def _validate_capital_ai_result(raw: Any) -> CapitalGradeResult:
     """Validate and normalize untrusted LLM JSON before returning or caching it."""
     if not isinstance(raw, dict):
         raise ValueError("AI capital grading response must be a JSON object.")
@@ -206,7 +244,7 @@ def _validate_capital_ai_result(raw: Any) -> dict[str, Any]:
     }
 
 
-def _validate_country_ai_result(raw: Any) -> dict[str, Any]:
+def _validate_country_ai_result(raw: Any) -> CountryGradeResult:
     """Validate and normalize untrusted LLM JSON before returning or caching it."""
     if not isinstance(raw, dict):
         raise ValueError("AI country grading response must be a JSON object.")
@@ -225,7 +263,9 @@ def _validate_country_ai_result(raw: Any) -> dict[str, Any]:
 # --- Feature 1: "Guess the Capital" Grader ---
 
 
-def grade_capital_answer(country_name: str, correct_capitals_str: str, user_answer_str: str) -> dict[str, Any]:
+def grade_capital_answer(
+    country_name: str, correct_capitals_str: str, user_answer_str: str
+) -> CapitalGradeResult:
     """
     Evaluates a user's guess for the capital of a given country using a multi-tiered architecture.
 
@@ -346,9 +386,9 @@ def grade_capital_answer(country_name: str, correct_capitals_str: str, user_answ
     # If the key exists, we return the cached JSON immediately, effectively turning an LLM call into an O(1) DB lookup.
     safe_user = hashlib.md5(user_answer_str.strip().lower().encode()).hexdigest()
     safe_country = hashlib.md5(country_name.strip().lower().encode()).hexdigest()
-    cache_key = f"ai_capital_{safe_country}_{safe_user}"
+    cache_key = f"{AI_CAPITAL_CACHE_KEY_PREFIX}_{safe_country}_{safe_user}"
 
-    cached_result: dict[str, Any] | None = cache.get(cache_key)
+    cached_result: CapitalGradeResult | None = cache.get(cache_key)
     if cached_result:
         logger.info(
             f"Returning cached AI capital grading for {country_name}. User: '{user_answer_str}'."
@@ -401,7 +441,11 @@ def grade_capital_answer(country_name: str, correct_capitals_str: str, user_answ
     """
 
     try:
-        raw_result = _generate_ai_json(prompt, temperature=0.0, max_tokens=512)
+        raw_result = _generate_ai_json(
+            prompt,
+            temperature=AI_GRADING_TEMPERATURE,
+            max_tokens=AI_GRADING_MAX_TOKENS,
+        )
         result_json = _validate_capital_ai_result(raw_result)
         cache.set(
             cache_key, result_json, timeout=None
@@ -423,7 +467,9 @@ def grade_capital_answer(country_name: str, correct_capitals_str: str, user_answ
 # --- Feature 1 (Reverse): "Guess the Country" Grader ---
 
 
-def grade_country_answer(correct_country_name: str, correct_capitals_str: str, user_answer_str: str) -> dict[str, Any]:
+def grade_country_answer(
+    correct_country_name: str, correct_capitals_str: str, user_answer_str: str
+) -> CountryGradeResult:
     """
     Evaluates a user's guess for the country of a given capital using a multi-tiered architecture.
 
@@ -518,9 +564,9 @@ def grade_country_answer(correct_country_name: str, correct_capitals_str: str, u
     safe_country = hashlib.md5(
         correct_country_name.strip().lower().encode()
     ).hexdigest()
-    cache_key = f"ai_country_{safe_country}_{safe_user}"
+    cache_key = f"{AI_COUNTRY_CACHE_KEY_PREFIX}_{safe_country}_{safe_user}"
 
-    cached_result: dict[str, Any] | None = cache.get(cache_key)
+    cached_result: CountryGradeResult | None = cache.get(cache_key)
     if cached_result:
         logger.info(
             f"Returning cached AI country grading for {correct_country_name}. User: '{user_answer_str}'."
@@ -558,7 +604,11 @@ def grade_country_answer(correct_country_name: str, correct_capitals_str: str, u
     **CRITICAL: Respond ONLY with the raw JSON object.**
     """
     try:
-        raw_result = _generate_ai_json(prompt, temperature=0.0, max_tokens=512)
+        raw_result = _generate_ai_json(
+            prompt,
+            temperature=AI_GRADING_TEMPERATURE,
+            max_tokens=AI_GRADING_MAX_TOKENS,
+        )
         result_json = _validate_country_ai_result(raw_result)
         cache.set(
             cache_key, result_json, timeout=None
@@ -613,8 +663,8 @@ def get_fun_fact(country_name: str) -> str:
 
         prompt = f"""
         You are an expert geography trivia host.
-        Provide exactly 3 unique, interesting, and lesser-known fun facts about {country_name}.
-        Knowledge cutoff is January 2025.
+        Provide exactly {JIT_FUN_FACT_COUNT} unique, interesting, and lesser-known fun facts about {country_name}.
+        Knowledge cutoff is {AI_KNOWLEDGE_CUTOFF}.
 
         Return ONLY a raw JSON object matching this exact structure:
         {{
@@ -622,7 +672,7 @@ def get_fun_fact(country_name: str) -> str:
         }}
         """
 
-        result = _generate_ai_json(prompt, temperature=0.7)
+        result = _generate_ai_json(prompt, temperature=AI_FUN_FACT_TEMPERATURE)
 
         raw_facts = result.get("extra_facts") if isinstance(result, dict) else None
         valid_facts = (
@@ -665,7 +715,7 @@ def get_fun_fact(country_name: str) -> str:
 # --- Feature 3: Dynamic Quiz Generator ---
 
 
-def generate_ai_quiz(topic_name: str) -> list[dict[str, Any]] | dict[str, str]:
+def generate_ai_quiz(topic_name: str) -> list[QuizQuestionPayload] | QuizErrorPayload:
     """
     Fetches 10 random pre-generated quiz questions from the database.
     
@@ -686,15 +736,14 @@ def generate_ai_quiz(topic_name: str) -> list[dict[str, Any]] | dict[str, str]:
                 "error": "We are still building the question pool for this topic. Check back later!"
             }
 
-        # Format them to match the exact JSON structure your React frontend expects
-        quiz_data: list[dict[str, Any]] = []
+        quiz_data: list[QuizQuestionPayload] = []
 
         for q in questions:
             quiz_data.append(
                 {
                     "id": q.id,
                     "question": q.question_text,
-                    "options": q.options,
+                    "options": list(q.options) if isinstance(q.options, list) else [],
                 }
             )
 

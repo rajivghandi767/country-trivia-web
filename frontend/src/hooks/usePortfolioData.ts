@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { API_TIMEOUT_MS, PORTFOLIO_API_BASE } from "@/constants";
 
 export interface PortfolioProject {
   title: string;
@@ -12,8 +13,6 @@ export interface PortfolioInfo {
   github_url: string;
   email: string;
 }
-
-const PORTFOLIO_API_BASE = "https://portfolio-api.rajivwallace.com/api";
 
 function extractResults<T>(payload: unknown): T[] {
   if (Array.isArray(payload)) {
@@ -34,11 +33,20 @@ let projectsPromise: Promise<PortfolioProject[]> | null = null;
 let infoPromise: Promise<PortfolioInfo | null> | null = null;
 
 function fetchProjectsOnce(): Promise<PortfolioProject[]> {
-  projectsPromise ??= fetch(`${PORTFOLIO_API_BASE}/projects/`)
-    .then((res) => res.json() as Promise<unknown>)
+  projectsPromise ??= fetch(`${PORTFOLIO_API_BASE}/projects/`, {
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  })
+    .then(async (res) => {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return (await res.json()) as unknown;
+    })
     .then((data) => extractResults<PortfolioProject>(data))
     .catch((err: unknown) => {
-      console.error(err);
+      if (import.meta.env.DEV) {
+        console.error(err);
+      }
       projectsPromise = null;
       return [];
     });
@@ -46,14 +54,23 @@ function fetchProjectsOnce(): Promise<PortfolioProject[]> {
 }
 
 function fetchInfoOnce(): Promise<PortfolioInfo | null> {
-  infoPromise ??= fetch(`${PORTFOLIO_API_BASE}/info/`)
-    .then((res) => res.json() as Promise<unknown>)
+  infoPromise ??= fetch(`${PORTFOLIO_API_BASE}/info/`, {
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  })
+    .then(async (res) => {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return (await res.json()) as unknown;
+    })
     .then((data) => {
       const results = extractResults<PortfolioInfo>(data);
       return results.length > 0 ? results[0] : null;
     })
     .catch((err: unknown) => {
-      console.error(err);
+      if (import.meta.env.DEV) {
+        console.error(err);
+      }
       infoPromise = null;
       return null;
     });
@@ -86,4 +103,3 @@ export function usePortfolioData() {
 
   return { projects, info };
 }
-

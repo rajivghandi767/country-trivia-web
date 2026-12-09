@@ -1,16 +1,10 @@
 from __future__ import annotations
 
-import json
-import logging
-import urllib.error
-import urllib.request
-
 from django.conf import settings
 from django.db import models
 
-from .constants import DISCORD_TIMEOUT_SECONDS, MAX_ISSUE_NOTE_LENGTH
-
-logger = logging.getLogger(__name__)
+from .constants import MAX_ISSUE_NOTE_LENGTH
+from .notifications import post_discord_webhook
 
 
 class Country(models.Model):
@@ -101,19 +95,10 @@ class ReportedIssue(models.Model):
             "content": "\n".join(lines),
             "allowed_mentions": {"parse": []},
         }
-        req = urllib.request.Request(
-            url=str(webhook_url),
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "CountryTriviaWeb/1.0",
-            },
-            method="POST",
+        return post_discord_webhook(
+            str(webhook_url),
+            payload,
+            user_agent="CountryTriviaWeb/1.0",
+            context_label="bug report",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=DISCORD_TIMEOUT_SECONDS):
-                return True
-        except (urllib.error.URLError, OSError) as exc:
-            logger.error("Failed to send Discord bug report notification: %s", exc)
-            return False
 
