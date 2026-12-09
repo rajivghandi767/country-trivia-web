@@ -1,10 +1,21 @@
+# ruff: noqa: F403, F405
 from .base import *
 import os
+
+from django.core.exceptions import ImproperlyConfigured
 
 # Production Security Settings
 DEBUG = False
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
-ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "").split(",")
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "DJANGO_SECRET_KEY environment variable must be set in production."
+    )
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv("ALLOWED_HOSTS", "").split(",")
+    if host.strip()
+]
 
 # CSRF Settings
 CSRF_COOKIE_SECURE = True
@@ -17,10 +28,15 @@ CSRF_COOKIE_HTTPONLY = False
 CSRF_COOKIE_SAMESITE = "Lax"
 
 # Caching Configuration
+REDIS_URL = os.getenv("REDIS_URL")
+if not REDIS_URL:
+    raise ImproperlyConfigured(
+        "REDIS_URL environment variable must be set in production."
+    )
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
-        "LOCATION": os.getenv("REDIS_URL"),
+        "LOCATION": REDIS_URL,
     }
 }
 
@@ -61,7 +77,7 @@ DATABASES = {
     }
 }
 
-# Enhanced Logging
+# Enhanced Logging (stdout/stderr bounded by Docker json-file log rotation)
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
@@ -76,24 +92,15 @@ LOGGING = {
         },
     },
     "handlers": {
-        "file": {
-            "level": "INFO",
-            "class": "logging.FileHandler",
-            "filename": os.getenv(
-                "DJANGO_LOG_FILE", "/home/backend/django/logs/trivia.log"
-            ),
-            "formatter": "simple",
-        },
-        "error_file": {
-            "level": "ERROR",
-            "class": "logging.FileHandler",
-            "filename": "/home/backend/django/logs/errors.log",
-            "formatter": "verbose",
-        },
         "console": {
             "level": "INFO",
             "class": "logging.StreamHandler",
             "formatter": "simple",
+        },
+        "error_console": {
+            "level": "ERROR",
+            "class": "logging.StreamHandler",
+            "formatter": "verbose",
         },
     },
     "root": {
@@ -102,17 +109,17 @@ LOGGING = {
     },
     "loggers": {
         "django": {
-            "handlers": ["file"],
+            "handlers": ["console"],
             "level": "INFO",
             "propagate": False,
         },
         "django.request": {
-            "handlers": ["error_file", "console"],
+            "handlers": ["error_console"],
             "level": "ERROR",
             "propagate": False,
         },
         "trivia": {
-            "handlers": ["file", "error_file"],
+            "handlers": ["console"],
             "level": "INFO",
             "propagate": False,
         },
@@ -129,6 +136,7 @@ REST_FRAMEWORK.update(
         "PAGE_SIZE": None,
         "DEFAULT_THROTTLE_RATES": {
             "contact": "20/hour",
+            "ai": "60/minute",
         },
     }
 )

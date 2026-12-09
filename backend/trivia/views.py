@@ -9,8 +9,13 @@ from rest_framework.response import Response
 from rest_framework.request import Request
 from rest_framework.serializers import BaseSerializer
 from rest_framework.throttling import ScopedRateThrottle
-from .constants import SHUFFLE_COUNTRY_LIMIT
-from .models import Country, CountryFunFact, QuizQuestion, ReportedIssue
+from .constants import (
+    DEFAULT_QUIZ_TOPIC,
+    GameMode,
+    MAX_ANSWER_LENGTH,
+    SHUFFLE_COUNTRY_LIMIT,
+)
+from .models import Country, QuizQuestion, ReportedIssue
 from .serializers import CountrySerializer, ReportedIssueSerializer
 from . import ai_service
 
@@ -25,6 +30,7 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
     # Explicit ordering satisfies DRF pagination requirements
     queryset = Country.objects.all().order_by("id")
     serializer_class = CountrySerializer
+    throttle_scope = "ai"
 
     def get_serializer_context(self) -> dict[str, Any]:
         context: dict[str, Any] = dict(super().get_serializer_context())
@@ -53,32 +59,24 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
 
         return queryset
 
-    @action(detail=True, methods=["post"], url_path="check-answer")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="check-answer",
+        throttle_classes=[ScopedRateThrottle],
+    )
     def check_answer(self, request: Request, pk: str | None = None) -> Response:
         """
-        Grades user answers (or handles skipped turns) and harvests AI-generated
-        feedback into the database, returning the fun fact in the same round-trip.
-        
-        This is a complex endpoint that acts as a bridge between the user's input, 
-        the AI grading service, and our persistence layer.
-        
-        Why this is a POST request:
-        - State Change: It potentially creates new `CountryFunFact` records (JIT harvesting).
-        - Security: User answers might contain sensitive or complex strings that are safer in a POST body than a GET URL.
-        
-        Architecture Flow:
-        1. Extract the user answer (or skip flag) and determine the current game mode.
-        2. Delegate the grading logic to the isolated `ai_service` module.
-        3. If the AI graded the answer, intercept any extra facts it generated and save them asynchronously.
-        4. Strip the extra facts from the response, attach a fun fact, and return the unified result.
+        Grades user answers (or handles skipped turns) and attaches a fun fact
+        in the same round-trip.
         """
         country = self.get_object()
         payload = request.data if isinstance(request.data, dict) else {}
         user_answer = str(payload.get("user_answer", "")).strip()
-        game_mode = str(payload.get("game_mode", "capital"))
+        game_mode = str(payload.get("game_mode", GameMode.CAPITAL))
         is_skipped = bool(payload.get("is_skipped", False))
 
-        if game_mode not in ("capital", "country"):
+        if game_mode not in (GameMode.CAPITAL, GameMode.COUNTRY):
             return Response(
                 {"error": "Invalid game mode."}, status=status.HTTP_400_BAD_REQUEST
             )
@@ -87,7 +85,7 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
             primary_capital = country.capital.split("|")[0]
             feedback_message = (
                 f"The capital of {country.name} is {primary_capital}"
-                if game_mode == "capital"
+                if game_mode == GameMode.CAPITAL
                 else f"{primary_capital} is the capital of {country.name}"
             )
             return Response(
@@ -105,8 +103,16 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
                 {"error": "No answer provided."}, status=status.HTTP_400_BAD_REQUEST
             )
 
-        # 1. Dispatch grading based on mode. This keeps the view thin and delegates business logic.
-        if game_mode == "capital":
+        if len(user_answer) > MAX_ANSWER_LENGTH:
+            return Response(
+                {
+                    "error": f"Answer exceeds maximum length of {MAX_ANSWER_LENGTH} characters."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Dispatch grading based on mode to keep the view thin.
+        if game_mode == GameMode.CAPITAL:
             result = ai_service.grade_capital_answer(
                 country.name, country.capital, user_answer
             )
@@ -115,43 +121,19 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
                 country.name, country.capital, user_answer
             )
 
-        # 2. Harvesting Logic: Save AI feedback as facts for future use
-        if result.get("grading_method") == "ai":
-            if result.get("is_correct") and result.get("feedback_message"):
-                CountryFunFact.objects.get_or_create(
-                    country=country,
-                    fact_text=result["feedback_message"],
-                    defaults={
-                        "is_ai_generated": True,
-                    },
-                )
+        # Copy before mutating so cached dicts returned from Redis are never mutated in-place.
+        response_data = dict(result)
+        response_data.pop("extra_facts", None)
+        response_data["fun_fact"] = ai_service.get_fun_fact(country.name)
+        response_data["country_name"] = country.name
+        return Response(response_data)
 
-            if result.get("extra_facts"):
-                harvest_count = 0
-                for fact_text in result["extra_facts"]:
-                    _, created = CountryFunFact.objects.get_or_create(
-                        country=country,
-                        fact_text=fact_text,
-                        defaults={
-                            "is_ai_generated": True,
-                        },
-                    )
-                    if created:
-                        harvest_count += 1
-
-                if harvest_count > 0:
-                    logger.info(
-                        f"Harvested {harvest_count} new facts for {country.name} from live user."
-                    )
-
-            # Remove extra_facts from response before sending to frontend
-            result.pop("extra_facts", None)
-
-        result["fun_fact"] = ai_service.get_fun_fact(country.name)
-        result["country_name"] = country.name
-        return Response(result)
-
-    @action(detail=True, methods=["get"], url_path="fun-fact")
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="fun-fact",
+        throttle_classes=[ScopedRateThrottle],
+    )
     def fun_fact(self, request: Request, pk: str | None = None) -> Response:
         """
         Retrieves a fun fact for a specific country, triggering JIT harvesting if needed.
@@ -159,9 +141,7 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
         country = self.get_object()
         fact_text = ai_service.get_fun_fact(country.name)
 
-        return Response(
-            {"fact": fact_text, "fun_fact": fact_text}
-        )
+        return Response({"fact": fact_text, "fun_fact": fact_text})
 
 
 class AIQuizViewSet(viewsets.ViewSet):
@@ -169,9 +149,15 @@ class AIQuizViewSet(viewsets.ViewSet):
     Handles fetching pre-generated AI quizzes (F1, EPL, Caribbean History) from the DB.
     """
 
-    @action(detail=False, methods=["get"])
+    throttle_scope = "ai"
+
+    @action(
+        detail=False,
+        methods=["get"],
+        throttle_classes=[ScopedRateThrottle],
+    )
     def generate(self, request: Request) -> Response:
-        topic = request.query_params.get("topic", "World Geography")
+        topic = request.query_params.get("topic", DEFAULT_QUIZ_TOPIC)
         quiz_data = ai_service.generate_ai_quiz(topic)
 
         if isinstance(quiz_data, dict) and "error" in quiz_data:
