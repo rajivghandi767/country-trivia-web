@@ -1,6 +1,6 @@
 FROM node:24-alpine
 
-WORKDIR /trivia-frontend-dev
+WORKDIR /app
 
 COPY package*.json .
 RUN npm ci

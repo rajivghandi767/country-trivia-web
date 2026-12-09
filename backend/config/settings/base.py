@@ -46,6 +46,7 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "DEFAULT_THROTTLE_RATES": {
         "contact": "20/hour",
+        "ai": "60/minute",
     },
 }
 

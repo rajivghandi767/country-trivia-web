@@ -1,17 +1,25 @@
 from __future__ import annotations
 
+from http import HTTPStatus
 import json
 import urllib.error
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
-from trivia.constants import MAX_ISSUE_NOTE_LENGTH
+from rest_framework.throttling import ScopedRateThrottle
+from trivia.constants import (
+    GradingMethod,
+    MAX_ANSWER_LENGTH,
+    MAX_ISSUE_NOTE_LENGTH,
+)
 from trivia.models import Country, CountryFunFact, QuizQuestion, QuizTopic, ReportedIssue
 
 
 class AIQuizTests(TestCase):
     def setUp(self) -> None:
+        cache.clear()
         self.client = APIClient()
         self.topic = QuizTopic.objects.create(name="World Geography")
         self.question = QuizQuestion.objects.create(
@@ -64,6 +72,7 @@ class AIQuizTests(TestCase):
 
 class CountryTriviaTests(TestCase):
     def setUp(self) -> None:
+        cache.clear()
         self.client = APIClient()
         self.country = Country.objects.create(
             name="South Africa",
@@ -161,11 +170,79 @@ class CountryTriviaTests(TestCase):
             {},
             format="json",
         )
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
+
+    def test_unparameterized_countries_masks_capital_by_default(self) -> None:
+        response = self.client.get("/api/trivia/?shuffle=true")
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        results = response.json()["results"]
+        for item in results:
+            self.assertEqual(item["capital"], "")
+
+    def test_check_answer_rejects_oversized_answer(self) -> None:
+        response = self.client.post(
+            f"/api/trivia/{self.country.id}/check-answer/",
+            {"user_answer": "a" * (MAX_ANSWER_LENGTH + 1), "game_mode": "capital"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
+
+    @patch("trivia.ai_service.ACTIVE_MODEL_NAME", "gemini-2.5-flash")
+    @patch("trivia.ai_service.api_key", "test-key")
+    @patch("trivia.ai_service._generate_ai_json")
+    def test_check_answer_does_not_persist_live_ai_facts_or_cache_invalid_schema(
+        self, mock_ai_json: MagicMock
+    ) -> None:
+        initial_fact_count = CountryFunFact.objects.count()
+        mock_ai_json.return_value = {
+            "is_correct": True,
+            "all_capitals_guessed": False,
+            "correct_guesses": ["Tshwane"],
+            "incorrect_guesses": [],
+            "missed_capitals": ["Cape Town"],
+            "points_awarded": 1,
+            "shared_capital_info": None,
+            "feedback_message": "Injected fact attempt",
+            "extra_facts": ["Injected extra fact"],
+        }
+        response = self.client.post(
+            f"/api/trivia/{self.country.id}/check-answer/",
+            {"user_answer": "Tshwane", "game_mode": "capital"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(CountryFunFact.objects.count(), initial_fact_count)
+        self.assertNotIn("extra_facts", response.json())
+
+        # Malformed LLM payload falls back cleanly and is not cached
+        mock_ai_json.return_value = {"is_correct": "not-a-bool"}
+        bad_response = self.client.post(
+            f"/api/trivia/{self.country.id}/check-answer/",
+            {"user_answer": "totally wrong guess", "game_mode": "capital"},
+            format="json",
+        )
+        self.assertEqual(bad_response.status_code, HTTPStatus.OK)
+        self.assertEqual(bad_response.json()["grading_method"], GradingMethod.HARD_FALLBACK)
+
+    def test_ai_scope_throttle_enforced(self) -> None:
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"ai": "1/minute"}):
+            first = self.client.post(
+                f"/api/trivia/{self.country.id}/check-answer/",
+                {"user_answer": "Pretoria", "game_mode": "capital"},
+                format="json",
+            )
+            self.assertEqual(first.status_code, HTTPStatus.OK)
+            second = self.client.post(
+                f"/api/trivia/{self.country.id}/check-answer/",
+                {"user_answer": "Pretoria", "game_mode": "capital"},
+                format="json",
+            )
+            self.assertEqual(second.status_code, HTTPStatus.TOO_MANY_REQUESTS)
 
 
 class ReportedIssueSecurityTests(TestCase):
     def setUp(self) -> None:
+        cache.clear()
         self.client = APIClient()
 
     def test_report_issue_post_ignores_readonly_fields(self) -> None:

@@ -19,7 +19,6 @@ services:
         done &&
         echo 'Database is ready!' &&
         python manage.py migrate --noinput && 
-             python manage.py createcachetable &&
              python manage.py load_country_data &&
              python manage.py collectstatic --noinput"
 
@@ -37,10 +36,9 @@ services:
     env_file: .env
     volumes:
       - trivia_static:/home/backend/django/staticfiles
-      - trivia_logs:/home/backend/django/logs
     user: "backend:backend_group"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -58,8 +56,6 @@ services:
       trivia-backend-init:
         condition: service_completed_successfully
     env_file: .env
-    volumes:
-      - trivia_logs:/home/backend/django/logs
     user: "backend:backend_group"
     command: ["python", "manage.py", "run_scheduler"]
     healthcheck:
@@ -82,7 +78,6 @@ services:
         condition: service_healthy
     volumes:
       - trivia_static:/usr/share/nginx/html/static:ro
-      - trivia_logs:/var/log/nginx
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/nginx-status/"]
       interval: 30s
@@ -93,8 +88,6 @@ services:
 volumes:
   trivia_static:
     name: trivia_static
-  trivia_logs:
-    name: trivia_logs
 
 networks:
   core:

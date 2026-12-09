@@ -4,7 +4,7 @@ from typing import Any
 
 from rest_framework import serializers
 
-from .constants import MAX_ISSUE_NOTE_LENGTH
+from .constants import GameMode, MAX_ISSUE_NOTE_LENGTH
 from .models import Country, ReportedIssue
 
 
@@ -15,17 +15,17 @@ class CountrySerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance: Country) -> dict[str, Any]:
         """
-        Masks the target answer field during active gameplay when `mode` is provided
-        in the serializer context, preventing answer-key leaks in browser network traffic
-        and normalizing multi-capital display strings on the backend.
+        Masks the target answer field during gameplay and by default when `mode` is
+        omitted, preventing unparameterized requests from leaking the full answer key,
+        and normalizes multi-capital display strings on the backend.
         """
         data: dict[str, Any] = super().to_representation(instance)
         game_mode = self.context.get("game_mode")
-        if game_mode == "capital":
-            data["capital"] = ""
-        elif game_mode == "country":
+        if game_mode == GameMode.COUNTRY:
             data["name"] = ""
             data["capital"] = instance.capital.split("|")[0]
+        else:
+            data["capital"] = ""
         return data
 
 

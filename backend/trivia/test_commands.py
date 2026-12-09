@@ -189,6 +189,7 @@ class AIServiceRetryTests(TestCase):
             GEMINI_WEB_RETRY_ATTEMPTS,
         )
 
+    @patch("trivia.ai_service.ACTIVE_MODEL_NAME", "gemini-2.5-flash")
     @patch("trivia.ai_service.gemini_client")
     def test_generate_ai_json_forwards_per_request_retry_options(
         self, mock_client: MagicMock
@@ -204,6 +205,7 @@ class AIServiceRetryTests(TestCase):
         self.assertIsNotNone(config.http_options)
         self.assertEqual(config.http_options.retry_options, BATCH_RETRY_OPTIONS)
 
+    @patch("trivia.ai_service.ACTIVE_MODEL_NAME", "gemini-2.5-flash")
     @patch("trivia.ai_service.gemini_client")
     def test_generate_ai_json_uses_client_default_retries_when_not_overridden(
         self, mock_client: MagicMock
@@ -217,6 +219,14 @@ class AIServiceRetryTests(TestCase):
         self.assertEqual(result, {"ok": True})
         config = mock_client.models.generate_content.call_args.kwargs["config"]
         self.assertIsNone(config.http_options)
+
+    @patch("trivia.ai_service.ACTIVE_MODEL_NAME", None)
+    @patch("trivia.ai_service.gemini_client")
+    def test_generate_ai_json_raises_when_model_unconfigured(
+        self, _mock_client: MagicMock
+    ) -> None:
+        with self.assertRaises(RuntimeError):
+            _generate_ai_json("prompt")
 
 
 class SchedulerTests(TestCase):

@@ -64,7 +64,7 @@ const Game = () => {
   } = useApi<Country[]>(
     () => apiService.trivia.getShuffledCountries(gameMode),
     [gameId, gameMode],
-    { skip: gameMode === "ai-quiz" },
+    { skip: !gameMode || gameMode === "ai-quiz" },
   );
 
   const {
@@ -256,7 +256,6 @@ const Game = () => {
               fullWidth
               onClick={() => {
                 setGameMode(null);
-                setGameId((id) => id + 1);
               }}
             >
               Back to Menu
@@ -282,7 +281,6 @@ const Game = () => {
             size="sm"
             onClick={() => {
               setGameMode(null);
-              setGameId((id) => id + 1);
             }}
           >
             Back to Main Menu
@@ -390,7 +388,6 @@ const Game = () => {
           size="lg"
           fullWidth
           onClick={() => startGame("capital")}
-          disabled={!countries?.length}
         >
           <span>Guess the Capital </span>
           <div className="text-xs font-normal opacity-60 ml-2">
@@ -401,7 +398,6 @@ const Game = () => {
           size="lg"
           fullWidth
           onClick={() => startGame("country")}
-          disabled={!countries?.length}
         >
           <span>Guess the Country </span>
           <div className="text-xs font-normal opacity-60 ml-2">
@@ -458,73 +454,69 @@ const Game = () => {
 
   return (
     <Section id="game">
-      <DataLoader
-        isLoading={isLoadingCountries}
-        error={countriesError}
-        data={countries}
-        emptyMessage="Could not load trivia questions."
-      >
-        {() => {
-          if (gameMode === "ai-quiz" && isLoadingAiQuiz) {
-            return (
-              <Card className={CARD_BASE_CLASSES}>
-                <CardContent>
-                  <div className="flex flex-col justify-center items-center py-12 min-h-75">
-                    <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-brand-light dark:border-brand-dark mb-4"></div>
-                    <p className="text-brand-light dark:text-brand-dark font-medium animate-pulse">
-                      Generating your quiz...
-                    </p>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          }
-
-          if (gameMode === "ai-quiz" && aiQuizError) {
-            return (
-              <Card className={CARD_BASE_CLASSES}>
-                <CardContent>
-                  <div className="flex flex-col justify-center items-center py-12 min-h-75 text-center">
-                    <div className="text-red-500 mb-4 text-5xl">⚠️</div>
-                    <CardTitle as="h3" className="mb-2 text-xl font-bold">
-                      AI Quizzes Currently Unavailable
-                    </CardTitle>
-                    <p className="opacity-70 mb-6 text-brand-light dark:text-brand-dark">
-                      The AI service is currently down or rate-limited. Please
-                      try again later.
-                    </p>
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        setGameMode(null);
-                        setAiQuizParams(null);
-                      }}
-                    >
-                      Back to Menu
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          }
-
-          return (
-            <>
-              <Card className={CARD_BASE_CLASSES}>
-                {!gameMode
-                  ? renderModeSelection()
-                  : renderGameInterface(activeGameData)}
-              </Card>
-              <ReportModal
-                isOpen={isReportModalOpen}
-                onClose={() => setIsReportModalOpen(false)}
-                countryName={reportCountryName}
-                questionId={reportQuestionId}
-              />
-            </>
-          );
-        }}
-      </DataLoader>
+      {!gameMode ? (
+        <Card className={CARD_BASE_CLASSES}>{renderModeSelection()}</Card>
+      ) : gameMode === "ai-quiz" ? (
+        isLoadingAiQuiz ? (
+          <Card className={CARD_BASE_CLASSES}>
+            <CardContent>
+              <div className="flex flex-col justify-center items-center py-12 min-h-75">
+                <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-brand-light dark:border-brand-dark mb-4"></div>
+                <p className="text-brand-light dark:text-brand-dark font-medium animate-pulse">
+                  Generating your quiz...
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        ) : aiQuizError ? (
+          <Card className={CARD_BASE_CLASSES}>
+            <CardContent>
+              <div className="flex flex-col justify-center items-center py-12 min-h-75 text-center">
+                <div className="text-red-500 mb-4 text-5xl">⚠️</div>
+                <CardTitle as="h3" className="mb-2 text-xl font-bold">
+                  AI Quizzes Currently Unavailable
+                </CardTitle>
+                <p className="opacity-70 mb-6 text-brand-light dark:text-brand-dark">
+                  The AI service is currently down or rate-limited. Please try
+                  again later.
+                </p>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setGameMode(null);
+                    setAiQuizParams(null);
+                  }}
+                >
+                  Back to Menu
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        ) : (
+          <Card className={CARD_BASE_CLASSES}>
+            {renderGameInterface(activeGameData)}
+          </Card>
+        )
+      ) : (
+        <DataLoader
+          isLoading={isLoadingCountries}
+          error={countriesError}
+          data={countries}
+          emptyMessage="Could not load trivia questions."
+        >
+          {() => (
+            <Card className={CARD_BASE_CLASSES}>
+              {renderGameInterface(activeGameData)}
+            </Card>
+          )}
+        </DataLoader>
+      )}
+      <ReportModal
+        isOpen={isReportModalOpen}
+        onClose={() => setIsReportModalOpen(false)}
+        countryName={reportCountryName}
+        questionId={reportQuestionId}
+      />
     </Section>
   );
 };

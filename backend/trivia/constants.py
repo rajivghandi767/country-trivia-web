@@ -1,11 +1,26 @@
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Final
+
+
+class GameMode(StrEnum):
+    CAPITAL = "capital"
+    COUNTRY = "country"
+
+
+class GradingMethod(StrEnum):
+    DETERMINISTIC = "deterministic"
+    FUZZY = "fuzzy"
+    AI = "ai"
+    HARD_FALLBACK = "hard_fallback"
+
 
 # Grading & Gameplay Constants
 FUZZY_MATCH_THRESHOLD: Final[int] = 85
 QUIZ_QUESTION_COUNT: Final[int] = 10
 SHUFFLE_COUNTRY_LIMIT: Final[int] = 20
+MAX_ANSWER_LENGTH: Final[int] = 150
 
 # Background AI Generation Pool Limits & Batch Sizes
 FACT_STOCK_LIMIT: Final[int] = 25
@@ -37,6 +52,7 @@ CORE_QUIZ_TOPICS: Final[tuple[str, ...]] = (
     "Caribbean History",
     "English Premier League",
 )
+DEFAULT_QUIZ_TOPIC: Final[str] = CORE_QUIZ_TOPICS[0]
 
 # Canonical country aliases grouped by lowercase official database country name
 COUNTRY_ALIASES_GROUPED: Final[dict[str, list[str]]] = {
