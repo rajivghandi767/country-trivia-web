@@ -1,5 +1,4 @@
-// Lightweight custom SVG icons — replaces lucide-react entirely.
-// Add only the icons actually used in this project.
+// Inline SVG icon components.
 
 interface IconProps {
   className?: string;
