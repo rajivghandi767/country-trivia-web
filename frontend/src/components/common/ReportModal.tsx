@@ -79,6 +79,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -116,7 +117,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       dialog.removeEventListener("pointerdown", handlePointerDown);
       dialog.removeEventListener("pointerup", handlePointerUp);
     };
-  }, []);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
