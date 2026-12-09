@@ -6,6 +6,7 @@ from typing import Any
 
 from django.core.cache import cache
 from django.core.management.base import BaseCommand
+from trivia.constants import ALL_CAPITALS_MAP_CACHE_KEY
 from trivia.models import Country
 
 
@@ -43,6 +44,6 @@ class Command(BaseCommand):
             )
         )
 
-        cache.clear()
-        self.stdout.write(self.style.SUCCESS("Cleared Redis cache."))
+        cache.delete(ALL_CAPITALS_MAP_CACHE_KEY)
+        self.stdout.write(self.style.SUCCESS("Invalidated cached capitals map."))
 

@@ -40,7 +40,7 @@ class AIQuizTests(TestCase):
 
     def test_generate_quiz(self) -> None:
         response = self.client.get("/api/ai-quiz/generate/?topic=World Geography")
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         data = response.json()
         self.assertEqual(len(data), 10)
         self.assertNotIn("correctAnswer", data[0])
@@ -52,7 +52,7 @@ class AIQuizTests(TestCase):
             f"/api/ai-quiz/{self.question.id}/check-answer/",
             {"user_answer": "Paris"},
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         data = response.json()
         self.assertTrue(data["is_correct"])
         self.assertEqual(data["correct_answer"], "Paris")
@@ -63,7 +63,7 @@ class AIQuizTests(TestCase):
             f"/api/ai-quiz/{self.question.id}/check-answer/",
             {"user_answer": "London"},
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         data = response.json()
         self.assertFalse(data["is_correct"])
         self.assertEqual(data["correct_answer"], "Paris")
@@ -92,7 +92,7 @@ class CountryTriviaTests(TestCase):
 
     def test_shuffled_countries_masks_capital_in_capital_mode(self) -> None:
         response = self.client.get("/api/trivia/?shuffle=true&mode=capital")
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         results = response.json()["results"]
         self.assertEqual(len(results), 2)
         for item in results:
@@ -103,7 +103,7 @@ class CountryTriviaTests(TestCase):
         self,
     ) -> None:
         response = self.client.get("/api/trivia/?shuffle=true&mode=country")
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         results = response.json()["results"]
         sa_item = next(item for item in results if item["id"] == self.country.id)
         self.assertEqual(sa_item["name"], "")
@@ -115,7 +115,7 @@ class CountryTriviaTests(TestCase):
             {"user_answer": "Pretoria", "game_mode": "capital"},
             format="json",
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         data = response.json()
         self.assertTrue(data["is_correct"])
         self.assertEqual(data["grading_method"], "deterministic")
@@ -131,7 +131,7 @@ class CountryTriviaTests(TestCase):
             {"user_answer": "UK", "game_mode": "country"},
             format="json",
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         data = response.json()
         self.assertTrue(data["is_correct"])
         self.assertEqual(data["grading_method"], "deterministic")
@@ -142,7 +142,7 @@ class CountryTriviaTests(TestCase):
             {"user_answer": "", "game_mode": "capital", "is_skipped": True},
             format="json",
         )
-        self.assertEqual(cap_skip.status_code, 200)
+        self.assertEqual(cap_skip.status_code, HTTPStatus.OK)
         cap_data = cap_skip.json()
         self.assertFalse(cap_data["is_correct"])
         self.assertTrue(cap_data["is_skipped"])
@@ -157,7 +157,7 @@ class CountryTriviaTests(TestCase):
             {"user_answer": "", "game_mode": "country", "is_skipped": True},
             format="json",
         )
-        self.assertEqual(country_skip.status_code, 200)
+        self.assertEqual(country_skip.status_code, HTTPStatus.OK)
         country_data = country_skip.json()
         self.assertEqual(
             country_data["feedback_message"],
@@ -256,13 +256,13 @@ class ReportedIssueSecurityTests(TestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, HTTPStatus.CREATED)
         issue = ReportedIssue.objects.get()
         self.assertFalse(issue.resolved)
 
     def test_report_issue_get_not_allowed(self) -> None:
         response = self.client.get("/api/report-issue/")
-        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response.status_code, HTTPStatus.METHOD_NOT_ALLOWED)
 
     def test_report_issue_note_max_length(self) -> None:
         response = self.client.post(
@@ -273,10 +273,10 @@ class ReportedIssueSecurityTests(TestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
 
     @override_settings(DISCORD_BUG_WEBHOOK_URL="https://discord.example.com/bug-webhook")
-    @patch("trivia.models.urllib.request.urlopen")
+    @patch("trivia.notifications.urllib.request.urlopen")
     def test_report_issue_dispatches_discord_bug_webhook(
         self, mock_urlopen: MagicMock
     ) -> None:
@@ -294,7 +294,7 @@ class ReportedIssueSecurityTests(TestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, HTTPStatus.CREATED)
         mock_urlopen.assert_called_once()
         req = mock_urlopen.call_args.args[0]
         self.assertEqual(req.full_url, "https://discord.example.com/bug-webhook")
@@ -305,7 +305,7 @@ class ReportedIssueSecurityTests(TestCase):
         self.assertIn("Outdated @everyone note", sent_payload["content"])
 
     @override_settings(DISCORD_BUG_WEBHOOK_URL="https://discord.example.com/bug-webhook")
-    @patch("trivia.models.urllib.request.urlopen")
+    @patch("trivia.notifications.urllib.request.urlopen")
     def test_report_issue_still_returns_201_when_webhook_errors(
         self, mock_urlopen: MagicMock
     ) -> None:
@@ -318,6 +318,6 @@ class ReportedIssueSecurityTests(TestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, HTTPStatus.CREATED)
         self.assertEqual(ReportedIssue.objects.count(), 1)
 

@@ -1,27 +1,28 @@
 from __future__ import annotations
 
-import json
 import logging
 import signal
 import threading
-import urllib.error
-import urllib.request
 from datetime import date, datetime, time as dt_time, timedelta, timezone, tzinfo
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.core.management import call_command
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 
-from trivia.constants import DISCORD_TIMEOUT_SECONDS
+from trivia.constants import (
+    DISCORD_FAIL_COLOR,
+    DISCORD_SUCCESS_COLOR,
+    SCHEDULER_TARGET_HOUR,
+    SCHEDULER_TARGET_MINUTE,
+)
+from trivia.notifications import post_discord_webhook
 
 logger = logging.getLogger(__name__)
 
-DISCORD_SUCCESS_COLOR = 3066993
-DISCORD_FAIL_COLOR = 15158332
-TARGET_HOUR = 2
-TARGET_MINUTE = 30
+TARGET_HOUR = SCHEDULER_TARGET_HOUR
+TARGET_MINUTE = SCHEDULER_TARGET_MINUTE
 MAX_SLEEP_SLICE_SECONDS = 3600.0
 MIN_RUN_GAP = timedelta(minutes=1)
 PIPELINE_STEPS: tuple[str, ...] = ("generate_fun_facts", "generate_quiz_questions")
@@ -127,10 +128,6 @@ def post_discord_alert(
     timestamp_iso: str,
 ) -> bool:
     """Post an embed payload to the #data-pipeline Discord webhook."""
-    if not webhook_url:
-        logger.info("DISCORD_DATAPIPES_WEBHOOK_URL is not configured; skipping Discord embed.")
-        return False
-
     payload = {
         "embeds": [
             {
@@ -141,21 +138,12 @@ def post_discord_alert(
             }
         ]
     }
-    req = urllib.request.Request(
-        url=str(webhook_url),
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "CountryTriviaScheduler/1.0",
-        },
-        method="POST",
+    return post_discord_webhook(
+        webhook_url,
+        payload,
+        user_agent="CountryTriviaScheduler/1.0",
+        context_label="#data-pipeline",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=DISCORD_TIMEOUT_SECONDS):
-            return True
-    except (urllib.error.URLError, OSError) as exc:
-        logger.warning("Failed to post #data-pipeline Discord notification: %s", exc)
-        return False
 
 
 def execute_pipeline_once(
@@ -232,7 +220,7 @@ def execute_pipeline_once(
 class Command(BaseCommand):
     help = "Runs the in-app scheduler for daily 02:30 AM America/New_York AI data generation."
 
-    def add_arguments(self, parser: Any) -> None:
+    def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument(
             "--once",
             action="store_true",

@@ -1,3 +1,4 @@
+import { API_TIMEOUT_MS } from "@/constants";
 import {
   ApiResponse,
   Country,
@@ -9,23 +10,18 @@ import {
   ReportedIssueResponse,
 } from "@/types";
 
-// Base URL for the API from environment variables, without a fallback.
 const API_URL = `${String(import.meta.env.VITE_API_URL || "")}/api/`;
 
-/**
- * A robust fetch function to handle API requests, returning a standardized response.
- * @param endpoint The API endpoint to call (e.g., 'trivia/')
- * @param options Standard RequestInit options for fetch.
- * 
- * Architecture Note:
- * This wrapper centralizes all our fetch logic, providing a uniform way to handle errors
- * and parse responses. 
- * - Error Handling: Instead of throwing exceptions that might crash the UI, we return a 
- *   standardized `ApiResponse` interface `{ data, error, status }`. This allows components 
- *   to gracefully render error states (like the ⚠️ UI in the Game component) without 
- *   needing scattered try/catch blocks.
- * - Environment Isolation: Automatically attaches the correct API base URL based on the environment (dev vs prod).
- */
+function buildRequestSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs = API_TIMEOUT_MS,
+): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return callerSignal
+    ? AbortSignal.any([callerSignal, timeoutSignal])
+    : timeoutSignal;
+}
+
 async function fetchApi<T>(
   endpoint: string,
   options: RequestInit = {},
@@ -42,6 +38,7 @@ async function fetchApi<T>(
   try {
     const response = await fetch(`${API_URL}${endpoint}`, {
       ...options,
+      signal: buildRequestSignal(options.signal),
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
@@ -50,7 +47,12 @@ async function fetchApi<T>(
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      let errorText = "";
+      try {
+        errorText = await response.text();
+      } catch {
+        errorText = "";
+      }
       if (import.meta.env.DEV) {
         console.error(`API Error: ${response.status} - ${errorText}`);
       }
@@ -64,8 +66,13 @@ async function fetchApi<T>(
     const data = (await response.json()) as T;
     return { data, error: null, status: response.status };
   } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : "A network error occurred.";
+    const isTimeout =
+      error instanceof DOMException && error.name === "TimeoutError";
+    const errorMessage = isTimeout
+      ? "Request timed out. Please try again."
+      : error instanceof Error
+        ? error.message
+        : "A network error occurred.";
     if (import.meta.env.DEV) {
       console.error("Network or parsing error:", errorMessage);
     }
@@ -123,7 +130,6 @@ const apiService = {
     },
   },
 
-  // --- BUG REPORTING ENDPOINT ---
   reports: {
     submitIssue: (
       payload: BugReportPayload,

@@ -260,7 +260,7 @@ class SchedulerTests(TestCase):
         self.assertEqual(winter.tzname(), "EST")
         self.assertEqual(summer.tzname(), "EDT")
 
-    @patch("trivia.management.commands.run_scheduler.urllib.request.urlopen")
+    @patch("trivia.notifications.urllib.request.urlopen")
     def test_execute_pipeline_once_posts_success_embed(
         self, mock_urlopen: MagicMock
     ) -> None:
@@ -290,7 +290,7 @@ class SchedulerTests(TestCase):
         self.assertEqual(embed["color"], 3066993)
         self.assertIn("1m 05s", embed["description"])
 
-    @patch("trivia.management.commands.run_scheduler.urllib.request.urlopen")
+    @patch("trivia.notifications.urllib.request.urlopen")
     def test_execute_pipeline_once_posts_failure_embed_and_reraises(
         self, mock_urlopen: MagicMock
     ) -> None:
@@ -324,7 +324,7 @@ class SchedulerTests(TestCase):
         self.assertIn("generate_quiz_questions", embed["description"])
         self.assertIn("API timeout", embed["description"])
 
-    @patch("trivia.management.commands.run_scheduler.urllib.request.urlopen")
+    @patch("trivia.notifications.urllib.request.urlopen")
     def test_post_discord_alert_swallows_network_error(
         self, mock_urlopen: MagicMock
     ) -> None:

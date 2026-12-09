@@ -7,7 +7,11 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import models
 from django.db.models import QuerySet
 from trivia.ai_service import BATCH_RETRY_OPTIONS, _generate_ai_json
-from trivia.constants import FACT_BATCH_SIZE, FACT_STOCK_LIMIT
+from trivia.constants import (
+    AI_BATCH_FACT_TEMPERATURE,
+    FACT_BATCH_SIZE,
+    FACT_STOCK_LIMIT,
+)
 from trivia.models import Country, CountryFunFact
 
 
@@ -48,41 +52,47 @@ class Command(BaseCommand):
         try:
             result_json = _generate_ai_json(
                 prompt,
-                temperature=0.8,
+                temperature=AI_BATCH_FACT_TEMPERATURE,
                 retry_options=BATCH_RETRY_OPTIONS,
             )
+            if not isinstance(result_json, dict):
+                raise ValueError(
+                    f"Expected a JSON object mapping country names to facts, got {type(result_json).__name__}"
+                )
 
             for country in countries_to_process:
-                if country.name in result_json:
-                    new_fact_text = result_json[country.name]
+                raw_fact = result_json.get(country.name)
+                if not isinstance(raw_fact, str) or not raw_fact.strip():
+                    continue
+                new_fact_text = raw_fact.strip()
 
-                    # Deduplication check
-                    if not CountryFunFact.objects.filter(
-                        country=country, fact_text=new_fact_text
-                    ).exists():
-                        # Rotation Logic: Delete the oldest fact if at capacity
-                        if country.fun_facts.count() >= FACT_STOCK_LIMIT:
-                            oldest_fact = country.fun_facts.order_by(
-                                "created_at"
-                            ).first()
-                            if oldest_fact:
-                                oldest_fact.delete()
+                # Deduplication check
+                if not CountryFunFact.objects.filter(
+                    country=country, fact_text=new_fact_text
+                ).exists():
+                    # Rotation Logic: Delete the oldest fact if at capacity
+                    if country.fun_facts.count() >= FACT_STOCK_LIMIT:
+                        oldest_fact = country.fun_facts.order_by(
+                            "created_at"
+                        ).first()
+                        if oldest_fact:
+                            oldest_fact.delete()
 
-                        # Save the new fact
-                        CountryFunFact.objects.create(
-                            country=country,
-                            fact_text=new_fact_text,
-                            is_ai_generated=True,
+                    # Save the new fact
+                    CountryFunFact.objects.create(
+                        country=country,
+                        fact_text=new_fact_text,
+                        is_ai_generated=True,
+                    )
+                    self.stdout.write(
+                        self.style.SUCCESS(f"Saved new fact for {country.name}")
+                    )
+                else:
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"Duplicate fact skipped for {country.name}"
                         )
-                        self.stdout.write(
-                            self.style.SUCCESS(f"Saved new fact for {country.name}")
-                        )
-                    else:
-                        self.stdout.write(
-                            self.style.WARNING(
-                                f"Duplicate fact skipped for {country.name}"
-                            )
-                        )
+                    )
 
         except Exception as e:
             self.stderr.write(self.style.ERROR(f"Error generating facts: {e}"))
