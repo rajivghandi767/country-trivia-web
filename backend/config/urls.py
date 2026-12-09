@@ -44,7 +44,6 @@ urlpatterns = [
     path("", api_root, name="api-root"),
     # API Routes
     path("api/", include(router.urls)),
-    # DRF Authentication removed as it is unnecessary for this project
     # Health Check Endpoints
     path("health/", health_simple, name="health_simple"),
     path("health/detailed/", health_detailed, name="health_detailed"),

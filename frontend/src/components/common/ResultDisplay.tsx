@@ -14,7 +14,6 @@ const ResultDisplay = ({ type, message }: ResultDisplayProps) => {
   const baseClasses =
     "p-4 rounded-lg my-4 flex items-center gap-2 border font-mono animate-fade-in";
 
-  // Adjusted for slightly better contrast in AMOLED dark mode
   const successClasses =
     "bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800/50 dark:text-emerald-400";
   const errorClasses =
