@@ -1,277 +1,241 @@
-import { useState } from "react";
-import { Country, AIQuestion, GameMode } from "@/types";
+import { useCallback, useEffect, useState } from "react";
 import apiService from "@/api/apiService";
-import useApi from "@/hooks/useApi";
+import { GameMode, TriviaSessionState } from "@/types";
 import { cn } from "@/utils/styleUtils";
 
 import { Button } from "./common/Button";
 import { Card, CardContent, CardTitle } from "./common/Card";
 import { ReportModal } from "./common/ReportModal";
-import { ToolTip } from "./common/ToolTip";
-import { Section } from "./common/Section";
-import DataLoader from "./common/DataLoader";
 import ResultDisplay from "./common/ResultDisplay";
-
-type ResultType = "correct" | "incorrect" | null;
-type GameQuestion = Country | AIQuestion;
-
-const HIGH_SCORE_KEYS = {
-  capital: "trivia-high-score-capital",
-  country: "trivia-high-score-country",
-} as const;
+import { Section } from "./common/Section";
+import { ToolTip } from "./common/ToolTip";
 
 const CARD_BASE_CLASSES =
   "max-w-xl mx-auto shadow-xl bg-bg-light dark:bg-bg-dark text-brand-light dark:text-brand-dark border-2 border-gray-200 dark:border-neutral-800 transition-colors duration-200";
 
-function loadInitialHighScores(): { capital: number; country: number } {
-  if (typeof window === "undefined") {
-    return { capital: 0, country: 0 };
-  }
-  const capitalScore = localStorage.getItem(HIGH_SCORE_KEYS.capital);
-  const countryScore = localStorage.getItem(HIGH_SCORE_KEYS.country);
-  return {
-    capital: capitalScore ? parseInt(capitalScore, 10) : 0,
-    country: countryScore ? parseInt(countryScore, 10) : 0,
-  };
-}
-
 const Game = () => {
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [session, setSession] = useState<TriviaSessionState | null>(null);
   const [userAnswer, setUserAnswer] = useState("");
-  const [gameMode, setGameMode] = useState<GameMode>(null);
-  const [score, setScore] = useState(0);
-  const [result, setResult] = useState<{
-    type: ResultType;
-    message: string | null;
-  }>({ type: null, message: null });
-  const [isAnswered, setIsAnswered] = useState(false);
-  const [highScores, setHighScores] = useState(loadInitialHighScores);
-  const [funFact, setFunFact] = useState<string | null>(null);
-  const [revealedCountryName, setRevealedCountryName] = useState<
-    string | undefined
-  >(undefined);
-  const [aiQuizParams, setAiQuizParams] = useState<{
-    topic: string;
-    runId: number;
-  } | null>(null);
-  const [gameId, setGameId] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isBusy, setIsBusy] = useState(false);
+  const [busyMessage, setBusyMessage] = useState("Loading...");
+  const [error, setError] = useState<string | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
-  const {
-    data: countries,
-    isLoading: isLoadingCountries,
-    error: countriesError,
-  } = useApi<Country[]>(
-    () => apiService.trivia.getShuffledCountries(gameMode),
-    [gameId, gameMode],
-    { skip: !gameMode || gameMode === "ai-quiz" },
+  const loadSession = useCallback(async (signal?: AbortSignal) => {
+    setIsLoading(true);
+    setError(null);
+    const response = await apiService.session.getState(signal);
+    if (signal?.aborted) {
+      return;
+    }
+    if (response.error || !response.data) {
+      setError(response.error ?? "Unable to connect to the trivia server.");
+    } else {
+      setSession(response.data);
+    }
+    setIsLoading(false);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadSession(controller.signal);
+    return () => controller.abort();
+  }, [loadSession]);
+
+  const startMode = async (mode: Exclude<GameMode, null>, topic?: string) => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setBusyMessage(
+      mode === "ai-quiz" ? "Loading your quiz..." : "Loading questions...",
+    );
+    setError(null);
+    setUserAnswer("");
+
+    const response = await apiService.session.start(mode, topic);
+    if (response.error || !response.data) {
+      setError(response.error ?? "Unable to start a new game.");
+    } else {
+      setSession(response.data);
+    }
+    setIsBusy(false);
+  };
+
+  const submitAnswer = async (answerToSubmit: string, isSkipped = false) => {
+    if (isBusy || !session || session.is_answered) return;
+    setIsBusy(true);
+    setBusyMessage("Grading answer...");
+    setError(null);
+
+    const response = await apiService.session.answer(answerToSubmit, isSkipped);
+    if (response.error || !response.data) {
+      setError(response.error ?? "Error connecting to the grading server.");
+    } else {
+      setSession(response.data);
+    }
+    setIsBusy(false);
+  };
+
+  const handleNext = async () => {
+    if (isBusy || !session) return;
+    setIsBusy(true);
+    setBusyMessage("Loading next question...");
+    setError(null);
+
+    const response = await apiService.session.next();
+    if (response.error || !response.data) {
+      setError(response.error ?? "Unable to load next question.");
+    } else {
+      setSession(response.data);
+      setUserAnswer("");
+    }
+    setIsBusy(false);
+  };
+
+  const handleReturnToMenu = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setBusyMessage("Returning to menu...");
+    setError(null);
+
+    const response = await apiService.session.menu();
+    if (response.error || !response.data) {
+      setError(response.error ?? "Unable to return to the main menu.");
+    } else {
+      setSession(response.data);
+      setUserAnswer("");
+    }
+    setIsBusy(false);
+  };
+
+  const renderLoadingCard = (message: string) => (
+    <Card className={CARD_BASE_CLASSES}>
+      <CardContent>
+        <div className="flex flex-col justify-center items-center py-12 min-h-75">
+          <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-brand-light dark:border-brand-dark mb-4"></div>
+          <p className="text-brand-light dark:text-brand-dark font-medium animate-pulse">
+            {message}
+          </p>
+        </div>
+      </CardContent>
+    </Card>
   );
 
-  const {
-    data: aiQuizData,
-    isLoading: isLoadingAiQuiz,
-    error: aiQuizError,
-  } = useApi<AIQuestion[]>(
-    () => apiService.aiQuiz.generate(aiQuizParams?.topic ?? ""),
-    [aiQuizParams],
-    { skip: !aiQuizParams },
+  const renderErrorBanner = () =>
+    error ? (
+      <div
+        role="alert"
+        className="mb-4 p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-sm text-center"
+      >
+        {error}
+      </div>
+    ) : null;
+
+  const renderModeSelection = (state: TriviaSessionState) => (
+    <CardContent>
+      <CardTitle as="h2" className="text-center mb-6">
+        Choose a Game Mode
+      </CardTitle>
+      {renderErrorBanner()}
+      <div className="flex flex-col space-y-4">
+        <Button
+          size="lg"
+          fullWidth
+          disabled={isBusy}
+          onClick={() => void startMode("capital")}
+        >
+          <span>Guess the Capital </span>
+          <div className="text-xs font-normal opacity-60 ml-2">
+            (High Score: {state.high_scores.capital})
+          </div>
+        </Button>
+        <Button
+          size="lg"
+          fullWidth
+          disabled={isBusy}
+          onClick={() => void startMode("country")}
+        >
+          <span>Guess the Country </span>
+          <div className="text-xs font-normal opacity-60 ml-2">
+            (High Score: {state.high_scores.country})
+          </div>
+        </Button>
+        <CardTitle
+          as="h3"
+          className="text-center pt-4 border-t border-gray-200 dark:border-neutral-800 flex items-center justify-center gap-2 mt-2"
+        >
+          AI-Generated Quizzes
+          <ToolTip
+            text={`Trivia is based on historical data available up to ${state.knowledge_cutoff}.`}
+          />
+        </CardTitle>
+        {state.available_topics.map(({ topic, label }) => (
+          <Button
+            key={topic}
+            size="lg"
+            variant="outline"
+            fullWidth
+            disabled={isBusy}
+            onClick={() => void startMode("ai-quiz", topic)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+    </CardContent>
   );
 
-  const activeGameData: GameQuestion[] =
-    gameMode === "ai-quiz" ? (aiQuizData ?? []) : (countries ?? []);
+  const renderGameOver = (state: TriviaSessionState) => (
+    <CardContent>
+      <CardTitle as="h2" className="text-center mb-4">
+        Game Over!
+      </CardTitle>
+      {renderErrorBanner()}
+      <div className="text-center mb-6">
+        <p className="text-2xl mb-2 text-brand-light dark:text-brand-dark">
+          Your final score is: {state.score} / {state.total_count}
+        </p>
+        <p className="text-sm opacity-70 mb-2 text-brand-light dark:text-brand-dark">
+          Accuracy: {state.accuracy_percentage}%
+        </p>
+        {(state.game_mode === "capital" || state.game_mode === "country") && (
+          <p className="text-lg opacity-60 text-brand-light dark:text-brand-dark">
+            High Score: {state.high_scores[state.game_mode]}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-col space-y-4">
+        <Button
+          size="lg"
+          fullWidth
+          disabled={isBusy}
+          onClick={() => {
+            if (state.game_mode) {
+              void startMode(state.game_mode, state.topic ?? undefined);
+            }
+          }}
+        >
+          Play Again
+        </Button>
+        <Button
+          variant="secondary"
+          fullWidth
+          disabled={isBusy}
+          onClick={() => void handleReturnToMenu()}
+        >
+          Back to Menu
+        </Button>
+      </div>
+    </CardContent>
+  );
 
-  const resetTurnState = () => {
-    setCurrentIndex(0);
-    setScore(0);
-    setUserAnswer("");
-    setResult({ type: null, message: null });
-    setIsAnswered(false);
-    setFunFact(null);
-    setRevealedCountryName(undefined);
-  };
-
-  const startGame = (mode: GameMode) => {
-    resetTurnState();
-    setGameMode(mode);
-    setAiQuizParams(null);
-    if (mode === "capital" || mode === "country") {
-      setGameId((id) => id + 1);
-    }
-  };
-
-  const startAiQuiz = (topic: string) => {
-    resetTurnState();
-    setGameMode("ai-quiz");
-    setAiQuizParams((prev) => ({ topic, runId: (prev?.runId ?? 0) + 1 }));
-  };
-
-  const handleAiQuizAnswer = async (
-    option: string,
-    questions: GameQuestion[],
-  ) => {
-    if (isAnswered) return;
-    setIsAnswered(true);
-
-    const q = questions[currentIndex] as AIQuestion;
-    setFunFact("Loading result...");
-
-    try {
-      const response = await apiService.aiQuiz.checkAnswer(q.id, option);
-      if (response.error || !response.data) {
-        throw new Error(response.error ?? "Failed to grade");
-      }
-
-      const { is_correct, correct_answer, fun_fact } = response.data;
-
-      setResult({
-        type: is_correct ? "correct" : "incorrect",
-        message: is_correct
-          ? "Correct!"
-          : `Incorrect 😔, the correct answer was ${correct_answer}`,
-      });
-
-      if (is_correct) setScore((s) => s + 1);
-      setFunFact(fun_fact || null);
-    } catch {
-      setResult({
-        type: "incorrect",
-        message: "Error connecting to the grading server. Please try again.",
-      });
-      setFunFact(null);
-    }
-  };
-
-  /**
-   * Core Game Logic: Processing a user's answer via a single Smart-Server round-trip.
-   *
-   * Delegates both answer evaluation (or skip reveal) and fun-fact retrieval to a single
-   * POST `/api/trivia/{id}/check-answer/` request, keeping the client dumb and eliminating
-   * answer-key exposure in the browser.
-   */
-  const processAnswer = async (
-    answerToSubmit: string,
-    questions: GameQuestion[],
-  ) => {
-    if (isAnswered) return;
-    setIsAnswered(true);
-
-    const isSkipped = answerToSubmit.trim() === "";
-    const countryQuestion = questions[currentIndex] as Country;
-    setFunFact("Loading fun fact...");
-
-    try {
-      const answerResult = await apiService.trivia.checkAnswer(
-        countryQuestion.id,
-        answerToSubmit,
-        gameMode,
-        isSkipped,
-      );
-
-      if (answerResult.error || !answerResult.data) {
-        throw new Error(answerResult.error ?? "Failed to grade answer");
-      }
-
-      const aiResponse = answerResult.data;
-      if (aiResponse.country_name) {
-        setRevealedCountryName(aiResponse.country_name);
-      }
-
-      if (aiResponse.is_skipped || isSkipped) {
-        setResult({
-          type: null,
-          message: aiResponse.feedback_message,
-        });
-      } else if (aiResponse.is_correct) {
-        setResult({ type: "correct", message: aiResponse.feedback_message });
-        setScore((s) => s + (aiResponse.points_awarded ?? 1));
-      } else {
-        setResult({
-          type: "incorrect",
-          message: aiResponse.feedback_message || "Incorrect 😔",
-        });
-      }
-
-      setFunFact(aiResponse.fun_fact ?? null);
-    } catch {
-      setResult({
-        type: "incorrect",
-        message: "Error connecting to the grading server. Please try again.",
-      });
-      setFunFact(null);
-    }
-  };
-
-  const handleNextQuestion = (questions: GameQuestion[]) => {
-    const nextIndex = currentIndex + 1;
-    if (nextIndex >= questions.length && gameMode) {
-      if (gameMode === "capital" || gameMode === "country") {
-        if (score > highScores[gameMode]) {
-          localStorage.setItem(HIGH_SCORE_KEYS[gameMode], score.toString());
-          setHighScores((prev) => ({ ...prev, [gameMode]: score }));
-        }
-      }
-    }
-    setIsAnswered(false);
-    setResult({ type: null, message: null });
-    setUserAnswer("");
-    setFunFact(null);
-    setRevealedCountryName(undefined);
-    setCurrentIndex(nextIndex);
-  };
-
-  const renderGameInterface = (questions: GameQuestion[]) => {
-    const isGameOver = currentIndex >= questions.length;
-    if (isGameOver) {
-      return (
-        <CardContent>
-          <CardTitle as="h2" className="text-center mb-4">
-            Game Over!
-          </CardTitle>
-          <div className="text-center mb-6">
-            <p className="text-2xl mb-2 text-brand-light dark:text-brand-dark">
-              Your final score is: {score} / {questions.length}
-            </p>
-            {(gameMode === "capital" || gameMode === "country") && (
-              <p className="text-lg opacity-60 text-brand-light dark:text-brand-dark">
-                High Score: {highScores[gameMode]}
-              </p>
-            )}
-          </div>
-          <div className="flex flex-col space-y-4">
-            <Button
-              size="lg"
-              fullWidth
-              onClick={() => {
-                if (gameMode === "ai-quiz" && aiQuizParams) {
-                  startAiQuiz(aiQuizParams.topic);
-                } else {
-                  startGame(gameMode);
-                }
-              }}
-            >
-              Play Again
-            </Button>
-            <Button
-              variant="secondary"
-              fullWidth
-              onClick={() => {
-                setGameMode(null);
-              }}
-            >
-              Back to Menu
-            </Button>
-          </div>
-        </CardContent>
-      );
+  const renderActiveQuestion = (state: TriviaSessionState) => {
+    const question = state.current_question;
+    if (!question) {
+      return renderGameOver(state);
     }
 
-    const currentQuestion = questions[currentIndex];
-    const questionText =
-      gameMode === "ai-quiz"
-        ? (currentQuestion as AIQuestion).question
-        : gameMode === "capital"
-          ? `What is the capital of ${(currentQuestion as Country).name}?`
-          : `${(currentQuestion as Country).capital} is the capital of which country?`;
+    const isMultipleChoice = question.input_type === "multiple_choice";
 
     return (
       <CardContent>
@@ -279,90 +243,103 @@ const Game = () => {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => {
-              setGameMode(null);
-            }}
+            disabled={isBusy}
+            onClick={() => void handleReturnToMenu()}
           >
             Back to Main Menu
           </Button>
         </div>
+        {renderErrorBanner()}
         <div className="flex justify-between items-center mb-4 text-sm opacity-60 text-brand-light dark:text-brand-dark">
-          <span className="font-semibold">Score: {score}</span>
+          <span className="font-semibold">Score: {state.score}</span>
           <span>
-            Question: {currentIndex + 1} / {questions.length}
+            Question: {state.current_question_number} / {state.total_count}
           </span>
         </div>
         <CardTitle as="h3" className="text-center mb-6 text-xl">
-          {questionText}
+          {question.prompt}
         </CardTitle>
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!isAnswered && userAnswer.trim()) {
-              void processAnswer(userAnswer, questions);
+            if (!state.is_answered && !isBusy && userAnswer.trim()) {
+              void submitAnswer(userAnswer);
             }
           }}
         >
-          {gameMode === "ai-quiz" &&
-            (currentQuestion as AIQuestion).options && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4">
-                {(currentQuestion as AIQuestion).options.map((option) => (
-                  <Button
-                    key={option}
-                    type="button"
-                    variant="outline"
-                    fullWidth
-                    disabled={isAnswered}
-                    onClick={() => void handleAiQuizAnswer(option, questions)}
-                  >
-                    {option}
-                  </Button>
-                ))}
-              </div>
-            )}
-          <input
-            type="text"
-            value={userAnswer}
-            onChange={(e) => setUserAnswer(e.target.value)}
-            disabled={isAnswered}
-            className={cn(
-              "w-full p-3 border rounded-lg bg-bg-light dark:bg-bg-dark text-brand-light dark:text-brand-dark border-gray-300 dark:border-neutral-700 focus:outline-none focus:border-brand-light dark:focus:border-brand-dark focus:ring-1 focus:ring-brand-light dark:focus:ring-brand-dark transition-colors",
-              gameMode === "ai-quiz" ? "hidden" : "block",
-            )}
-            placeholder="Type your answer..."
-            autoFocus
-          />
-          {!isAnswered && gameMode !== "ai-quiz" && (
-            <div className="mt-4 flex flex-col sm:flex-row gap-2">
-              <Button
-                type="button"
-                fullWidth
-                variant="secondary"
-                onClick={() => void processAnswer("", questions)}
-              >
-                I don't know!🤷🏽
-              </Button>
-              <Button type="submit" size="lg" fullWidth>
-                Submit
-              </Button>
+          {isMultipleChoice ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4">
+              {question.options.map((option) => (
+                <Button
+                  key={option}
+                  type="button"
+                  variant="outline"
+                  fullWidth
+                  disabled={state.is_answered || isBusy}
+                  onClick={() => void submitAnswer(option)}
+                >
+                  {option}
+                </Button>
+              ))}
             </div>
+          ) : (
+            <>
+              <input
+                type="text"
+                value={userAnswer}
+                onChange={(e) => setUserAnswer(e.target.value)}
+                disabled={state.is_answered || isBusy}
+                className={cn(
+                  "w-full p-3 border rounded-lg bg-bg-light dark:bg-bg-dark text-brand-light dark:text-brand-dark border-gray-300 dark:border-neutral-700 focus:outline-none focus:border-brand-light dark:focus:border-brand-dark focus:ring-1 focus:ring-brand-light dark:focus:ring-brand-dark transition-colors",
+                )}
+                placeholder="Type your answer..."
+                autoFocus
+              />
+              {!state.is_answered && (
+                <div className="mt-4 flex flex-col sm:flex-row gap-2">
+                  <Button
+                    type="button"
+                    fullWidth
+                    variant="secondary"
+                    disabled={isBusy}
+                    onClick={() => void submitAnswer("", true)}
+                  >
+                    I don't know!🤷🏽
+                  </Button>
+                  <Button type="submit" size="lg" fullWidth disabled={isBusy}>
+                    {isBusy ? "Grading..." : "Submit"}
+                  </Button>
+                </div>
+              )}
+            </>
           )}
         </form>
-        {isAnswered && (
+        {state.is_answered && (
           <Button
             type="button"
             size="lg"
             fullWidth
+            disabled={isBusy}
             className="mt-4 animate-fade-in"
-            onClick={() => handleNextQuestion(questions)}
+            onClick={() => void handleNext()}
           >
             Next Question
           </Button>
         )}
-        <ResultDisplay type={result.type} message={result.message} />
-        {funFact && (
+        {state.last_result && (
+          <ResultDisplay
+            type={state.last_result.type}
+            message={state.last_result.message}
+          />
+        )}
+        {state.last_result?.fun_fact && (
           <div className="mt-4 p-3 bg-gray-50 dark:bg-neutral-900 rounded-lg text-sm text-center italic border border-gray-200 dark:border-neutral-800 text-brand-light dark:text-brand-dark animate-fade-in-up">
-            {funFact}
+            {state.last_result.fun_fact}
+          </div>
+        )}
+        {isBusy && !state.is_answered && (
+          <div className="mt-4 text-center text-sm opacity-70 animate-pulse">
+            {busyMessage}
           </div>
         )}
         <div className="mt-4 text-center">
@@ -378,148 +355,54 @@ const Game = () => {
     );
   };
 
-  const renderModeSelection = () => (
-    <CardContent>
-      <CardTitle as="h2" className="text-center mb-6">
-        Choose a Game Mode
-      </CardTitle>
-      <div className="flex flex-col space-y-4">
-        <Button
-          size="lg"
-          fullWidth
-          onClick={() => startGame("capital")}
-        >
-          <span>Guess the Capital </span>
-          <div className="text-xs font-normal opacity-60 ml-2">
-            (High Score: {highScores.capital})
-          </div>
-        </Button>
-        <Button
-          size="lg"
-          fullWidth
-          onClick={() => startGame("country")}
-        >
-          <span>Guess the Country </span>
-          <div className="text-xs font-normal opacity-60 ml-2">
-            (High Score: {highScores.country})
-          </div>
-        </Button>
-        <CardTitle
-          as="h3"
-          className="text-center pt-4 border-t border-gray-200 dark:border-neutral-800 flex items-center justify-center gap-2 mt-2"
-        >
-          AI-Generated Quizzes
-          <ToolTip text="Trivia is based on historical data available up to January 2025." />
-        </CardTitle>
-        <Button
-          size="lg"
-          variant="outline"
-          fullWidth
-          onClick={() => startAiQuiz("Formula 1")}
-        >
-          F1 🏎️
-        </Button>
-        <Button
-          size="lg"
-          variant="outline"
-          fullWidth
-          onClick={() => startAiQuiz("English Premier League")}
-        >
-          English Premier League ⚽
-        </Button>
-        <Button
-          size="lg"
-          variant="outline"
-          fullWidth
-          onClick={() => startAiQuiz("Caribbean History")}
-        >
-          Caribbean History 🏖️
-        </Button>
-      </div>
-    </CardContent>
-  );
+  if (isLoading) {
+    return <Section id="game">{renderLoadingCard("Loading trivia...")}</Section>;
+  }
 
-  const currentQuestionContext = activeGameData[currentIndex] as
-    | GameQuestion
-    | undefined;
-  const reportCountryName =
-    gameMode === "capital" || gameMode === "country"
-      ? (currentQuestionContext as Country | undefined)?.name ||
-        revealedCountryName
-      : undefined;
-  const reportQuestionId =
-    gameMode === "ai-quiz"
-      ? (currentQuestionContext as AIQuestion | undefined)?.id
-      : undefined;
+  if (!session) {
+    return (
+      <Section id="game">
+        <Card className={CARD_BASE_CLASSES}>
+          <CardContent>
+            <div className="flex flex-col justify-center items-center py-12 min-h-75 text-center">
+              <div className="text-red-500 mb-4 text-5xl">⚠️</div>
+              <CardTitle as="h3" className="mb-2 text-xl font-bold">
+                Trivia Server Unavailable
+              </CardTitle>
+              <p className="opacity-70 mb-6 text-brand-light dark:text-brand-dark">
+                {error ?? "Could not load your session. Please try again."}
+              </p>
+              <Button variant="secondary" onClick={() => void loadSession()}>
+                Retry
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </Section>
+    );
+  }
 
   return (
     <Section id="game">
-      {!gameMode ? (
-        <Card className={CARD_BASE_CLASSES}>{renderModeSelection()}</Card>
-      ) : gameMode === "ai-quiz" ? (
-        isLoadingAiQuiz ? (
-          <Card className={CARD_BASE_CLASSES}>
-            <CardContent>
-              <div className="flex flex-col justify-center items-center py-12 min-h-75">
-                <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-brand-light dark:border-brand-dark mb-4"></div>
-                <p className="text-brand-light dark:text-brand-dark font-medium animate-pulse">
-                  Generating your quiz...
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        ) : aiQuizError ? (
-          <Card className={CARD_BASE_CLASSES}>
-            <CardContent>
-              <div className="flex flex-col justify-center items-center py-12 min-h-75 text-center">
-                <div className="text-red-500 mb-4 text-5xl">⚠️</div>
-                <CardTitle as="h3" className="mb-2 text-xl font-bold">
-                  AI Quizzes Currently Unavailable
-                </CardTitle>
-                <p className="opacity-70 mb-6 text-brand-light dark:text-brand-dark">
-                  The AI service is currently down or rate-limited. Please try
-                  again later.
-                </p>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setGameMode(null);
-                    setAiQuizParams(null);
-                  }}
-                >
-                  Back to Menu
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card className={CARD_BASE_CLASSES}>
-            {renderGameInterface(activeGameData)}
-          </Card>
-        )
+      {isBusy && session.status_state === "menu" ? (
+        renderLoadingCard(busyMessage)
       ) : (
-        <DataLoader
-          isLoading={isLoadingCountries}
-          error={countriesError}
-          data={countries}
-          emptyMessage="Could not load trivia questions."
-        >
-          {() => (
-            <Card className={CARD_BASE_CLASSES}>
-              {renderGameInterface(activeGameData)}
-            </Card>
-          )}
-        </DataLoader>
+        <Card className={CARD_BASE_CLASSES}>
+          {session.status_state === "menu"
+            ? renderModeSelection(session)
+            : session.status_state === "game_over"
+              ? renderGameOver(session)
+              : renderActiveQuestion(session)}
+        </Card>
       )}
       <ReportModal
         isOpen={isReportModalOpen}
         onClose={() => setIsReportModalOpen(false)}
-        countryName={reportCountryName}
-        questionId={reportQuestionId}
+        countryName={session.current_question?.report_country_name ?? undefined}
+        questionId={session.current_question?.report_question_id ?? undefined}
       />
     </Section>
   );
 };
 
 export default Game;
-

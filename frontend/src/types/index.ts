@@ -4,40 +4,54 @@ export interface ApiResponse<T> {
   status: number;
 }
 
-export interface Country {
-  id: number;
-  name: string;
-  capital: string;
-  continent: string;
-}
-
-export interface AIAnswerResponse {
-  is_correct: boolean;
-  feedback_message: string;
-  is_skipped?: boolean;
-  fun_fact?: string;
-  country_name?: string;
-  all_capitals_guessed?: boolean;
-  correct_guesses?: string[];
-  incorrect_guesses?: string[];
-  missed_capitals?: string[];
-  points_awarded?: number;
-  shared_capital_info?: string | null;
-}
-
-export interface AIQuizAnswerResponse {
-  is_correct: boolean;
-  correct_answer: string;
-  fun_fact: string;
-}
-
-export interface AIQuestion {
-  id: number;
-  question: string;
-  options: string[];
-}
-
 export type GameMode = "capital" | "country" | "ai-quiz" | null;
+export type SessionStatus = "menu" | "playing" | "game_over";
+export type ResultType = "correct" | "incorrect" | null;
+export type QuestionInputType = "text" | "multiple_choice";
+
+export interface TopicOption {
+  topic: string;
+  label: string;
+}
+
+export interface CurrentQuestion {
+  prompt: string;
+  input_type: QuestionInputType;
+  options: string[];
+  report_country_name: string | null;
+  report_question_id: number | null;
+}
+
+export interface TurnResult {
+  type: ResultType;
+  message: string;
+  fun_fact: string | null;
+  country_name: string | null;
+}
+
+export interface HighScores {
+  capital: number;
+  country: number;
+}
+
+export interface TriviaSessionState {
+  status_state: SessionStatus;
+  game_mode: GameMode;
+  topic: string | null;
+  score: number;
+  current_question_number: number;
+  total_count: number;
+  answered_count: number;
+  accuracy_percentage: number;
+  is_answered: boolean;
+  is_game_over: boolean;
+  current_question: CurrentQuestion | null;
+  last_result: TurnResult | null;
+  high_scores: HighScores;
+  available_topics: TopicOption[];
+  knowledge_cutoff: string;
+  csrf_token?: string;
+}
 
 export interface BugReportPayload {
   issue_type: "fact_error" | "typo" | "ui_bug" | "other";
