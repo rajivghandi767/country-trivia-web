@@ -47,6 +47,7 @@ AI_COUNTRY_CACHE_KEY_PREFIX: Final[str] = "ai_country"
 SESSION_STATE_CACHE_KEY_PREFIX: Final[str] = "trivia_session:"
 CAPITAL_MAP_CACHE_TTL: Final[int] = 86400  # 24 hours
 SESSION_STATE_TTL: Final[int] = 86400  # 24 hours
+AI_GRADING_CACHE_TTL: Final[int] = 60 * 60 * 24 * 30  # 30 days
 MAX_ISSUE_NOTE_LENGTH: Final[int] = 1000
 DISCORD_TIMEOUT_SECONDS: Final[int] = 10
 DISCORD_SUCCESS_COLOR: Final[int] = 0x2ECC71

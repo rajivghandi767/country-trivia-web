@@ -10,6 +10,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 from trivia.constants import (
+    AI_GRADING_CACHE_TTL,
     GradingMethod,
     MAX_ANSWER_LENGTH,
     MAX_ISSUE_NOTE_LENGTH,
@@ -205,14 +206,24 @@ class CountryTriviaTests(TestCase):
             "feedback_message": "Injected fact attempt",
             "extra_facts": ["Injected extra fact"],
         }
-        response = self.client.post(
-            f"/api/trivia/{self.country.id}/check-answer/",
-            {"user_answer": "Tshwane", "game_mode": "capital"},
-            format="json",
-        )
-        self.assertEqual(response.status_code, HTTPStatus.OK)
-        self.assertEqual(CountryFunFact.objects.count(), initial_fact_count)
-        self.assertNotIn("extra_facts", response.json())
+        with patch("trivia.ai_service.cache.set", wraps=cache.set) as mock_cache_set:
+            response = self.client.post(
+                f"/api/trivia/{self.country.id}/check-answer/",
+                {"user_answer": "Tshwane", "game_mode": "capital"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, HTTPStatus.OK)
+            self.assertEqual(CountryFunFact.objects.count(), initial_fact_count)
+            self.assertNotIn("extra_facts", response.json())
+            ai_cache_calls = [
+                call
+                for call in mock_cache_set.call_args_list
+                if str(call.args[0]).startswith("ai_capital_")
+            ]
+            self.assertEqual(len(ai_cache_calls), 1)
+            self.assertEqual(
+                ai_cache_calls[0].kwargs.get("timeout"), AI_GRADING_CACHE_TTL
+            )
 
         # Malformed LLM payload falls back cleanly and is not cached
         mock_ai_json.return_value = {"is_correct": "not-a-bool"}
