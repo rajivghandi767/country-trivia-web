@@ -5,6 +5,7 @@ from trivia.constants import (
     AI_COUNTRY_CACHE_KEY_PREFIX,
     AI_DEFAULT_MAX_TOKENS,
     AI_FUN_FACT_TEMPERATURE,
+    AI_GRADING_CACHE_TTL,
     AI_GRADING_MAX_TOKENS,
     AI_GRADING_TEMPERATURE,
     AI_KNOWLEDGE_CUTOFF,
@@ -430,9 +431,7 @@ def grade_capital_answer(
             max_tokens=AI_GRADING_MAX_TOKENS,
         )
         result_json = _validate_capital_ai_result(raw_result)
-        cache.set(
-            cache_key, result_json, timeout=None
-        )  # Cache indefinitely to prevent repeated API calls
+        cache.set(cache_key, result_json, timeout=AI_GRADING_CACHE_TTL)
         logger.info(
             f"AI capital grading complete for {country_name}."
         )
@@ -593,9 +592,7 @@ def grade_country_answer(
             max_tokens=AI_GRADING_MAX_TOKENS,
         )
         result_json = _validate_country_ai_result(raw_result)
-        cache.set(
-            cache_key, result_json, timeout=None
-        )  # Cache indefinitely to prevent repeated API calls
+        cache.set(cache_key, result_json, timeout=AI_GRADING_CACHE_TTL)
         logger.info(
             f"AI country grading complete for {correct_country_name}."
         )

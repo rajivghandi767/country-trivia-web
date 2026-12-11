@@ -84,7 +84,7 @@ Integrating Large Language Models (LLMs) like Gemini AI into a real-time web app
 
 1. **Background Materialization:** The `generate_fun_facts` and `generate_quiz_questions` commands run asynchronously via the in-app `trivia-scheduler` service (`python manage.py run_scheduler`) at off-peak hours (`02:30 AM` `America/New_York`), completely decoupling slow AI generation from the user's web request lifecycle. Gemini calls use SDK exponential-backoff retries (`HttpRetryOptions` — bounded for interactive web requests, more patient for nightly batches) to absorb transient `503` capacity spikes, and quiz pool rotation executes atomically *after* generation succeeds so API errors or duplicates never shrink the question pool.
 2. **Deterministic & Fuzzy Graders:** User answers are first evaluated using `O(1)` lookup maps (cached in Redis with a 24-hour TTL) and Levenshtein distance algorithms (RapidFuzz), instantly grading 95% of answers without touching the AI.
-3. **Memoized LLM Fallback:** When semantic edge cases necessitate an actual AI evaluation, the validated grading result is cached in Redis keyed by an MD5 hash of the normalized `(country_name, user_answer)` pair. Identical future guesses bypass the API entirely, capping financial costs and guaranteeing sub-second grading.
+3. **Memoized LLM Fallback:** When semantic edge cases necessitate an actual AI evaluation, the validated grading result is cached in Redis for 30 days (`AI_GRADING_CACHE_TTL`) keyed by an MD5 hash of the normalized `(country_name, user_answer)` pair. Identical future guesses bypass the API entirely, capping financial costs and guaranteeing sub-second grading without accumulating unbounded entries.
 
 ---
 
