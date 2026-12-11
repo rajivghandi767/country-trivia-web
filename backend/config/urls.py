@@ -6,7 +6,12 @@ from django.views.decorators.http import require_http_methods
 from django.views.decorators.cache import cache_control
 from rest_framework import routers
 
-from trivia.views import AIQuizViewSet, CountryViewSet, ReportedIssueViewSet
+from trivia.views import (
+    AIQuizViewSet,
+    CountryViewSet,
+    ReportedIssueViewSet,
+    TriviaSessionViewSet,
+)
 
 # Import health check views
 from health_check.views import health_detailed, health_simple
@@ -35,6 +40,7 @@ def api_root(request: HttpRequest) -> JsonResponse:
 
 
 router = routers.DefaultRouter()
+router.register("session", TriviaSessionViewSet, basename="session")
 router.register("trivia", CountryViewSet, basename="trivia")
 router.register("ai-quiz", AIQuizViewSet, basename="ai-quiz")
 router.register(r"report-issue", ReportedIssueViewSet, basename="report-issue")

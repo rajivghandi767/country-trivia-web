@@ -1,16 +1,30 @@
 import { API_TIMEOUT_MS } from "@/constants";
 import {
   ApiResponse,
-  Country,
-  AIAnswerResponse,
-  AIQuestion,
-  AIQuizAnswerResponse,
-  GameMode,
   BugReportPayload,
+  GameMode,
   ReportedIssueResponse,
+  TriviaSessionState,
 } from "@/types";
 
 const API_URL = `${String(import.meta.env.VITE_API_URL || "")}/api/`;
+const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+let cachedCsrfToken = "";
+
+function getCookie(name: string): string {
+  if (typeof document === "undefined" || !document.cookie) {
+    return "";
+  }
+  const prefix = `${name}=`;
+  for (const rawCookie of document.cookie.split(";")) {
+    const cookie = rawCookie.trim();
+    if (cookie.startsWith(prefix)) {
+      return decodeURIComponent(cookie.slice(prefix.length));
+    }
+  }
+  return "";
+}
 
 function buildRequestSignal(
   callerSignal?: AbortSignal | null,
@@ -22,48 +36,81 @@ function buildRequestSignal(
     : timeoutSignal;
 }
 
+function captureCsrfToken(data: unknown): void {
+  if (
+    typeof data === "object" &&
+    data !== null &&
+    "csrf_token" in data &&
+    typeof data.csrf_token === "string" &&
+    data.csrf_token
+  ) {
+    cachedCsrfToken = data.csrf_token;
+  }
+}
+
+export function resetCsrfTokenCache(): void {
+  cachedCsrfToken = "";
+}
+
 async function fetchApi<T>(
   endpoint: string,
   options: RequestInit = {},
 ): Promise<ApiResponse<T>> {
   if (!import.meta.env.VITE_API_URL) {
-    const errorMessage =
-      "API URL is not configured. Please set VITE_API_URL in your environment file.";
-    if (import.meta.env.DEV) {
-      console.error(errorMessage);
+    return {
+      data: null,
+      error: "API URL is not configured.",
+      status: 0,
+    };
+  }
+
+  const method = (options.method ?? "GET").toUpperCase();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    ...(options.headers as Record<string, string> | undefined),
+  };
+
+  if (STATE_CHANGING_METHODS.has(method)) {
+    const csrfToken = cachedCsrfToken || getCookie("csrftoken");
+    if (csrfToken) {
+      headers["X-CSRFToken"] = csrfToken;
     }
-    return { data: null, error: errorMessage, status: 0 };
   }
 
   try {
     const response = await fetch(`${API_URL}${endpoint}`, {
       ...options,
+      credentials: "include",
       signal: buildRequestSignal(options.signal),
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        ...(options.headers as Record<string, string> | undefined),
-      },
+      headers,
     });
 
     if (!response.ok) {
-      let errorText = "";
+      let errorMessage = `Request failed (${response.status})`;
       try {
-        errorText = await response.text();
+        const errorBody: unknown = await response.json();
+        if (
+          typeof errorBody === "object" &&
+          errorBody !== null &&
+          "error" in errorBody &&
+          typeof errorBody.error === "string" &&
+          errorBody.error
+        ) {
+          errorMessage = errorBody.error;
+        }
       } catch {
-        errorText = "";
-      }
-      if (import.meta.env.DEV) {
-        console.error(`API Error: ${response.status} - ${errorText}`);
+        // Non-JSON error body; keep status fallback message.
       }
       return {
         data: null,
-        error: `Failed to fetch: ${response.statusText}`,
+        error: errorMessage,
         status: response.status,
       };
     }
 
     const data = (await response.json()) as T;
+    captureCsrfToken(data);
     return { data, error: null, status: response.status };
   } catch (error) {
     const isTimeout =
@@ -73,60 +120,53 @@ async function fetchApi<T>(
       : error instanceof Error
         ? error.message
         : "A network error occurred.";
-    if (import.meta.env.DEV) {
-      console.error("Network or parsing error:", errorMessage);
-    }
     return { data: null, error: errorMessage, status: 0 };
   }
 }
 
 const apiService = {
-  trivia: {
-    getShuffledCountries: (
-      mode?: GameMode,
-    ): Promise<ApiResponse<Country[]>> => {
-      const modeQuery =
-        mode === "capital" || mode === "country" ? `&mode=${mode}` : "";
-      return fetchApi<Country[]>(`trivia/?shuffle=true${modeQuery}`);
+  session: {
+    getState: (
+      signal?: AbortSignal,
+    ): Promise<ApiResponse<TriviaSessionState>> => {
+      return fetchApi<TriviaSessionState>("session/", { signal });
     },
 
-    checkAnswer: (
-      countryId: number,
+    start: (
+      mode: Exclude<GameMode, null>,
+      topic?: string,
+    ): Promise<ApiResponse<TriviaSessionState>> => {
+      return fetchApi<TriviaSessionState>("session/start/", {
+        method: "POST",
+        body: JSON.stringify(topic ? { mode, topic } : { mode }),
+      });
+    },
+
+    answer: (
       userAnswer: string,
-      gameMode: GameMode,
       isSkipped = false,
-    ): Promise<ApiResponse<AIAnswerResponse>> => {
-      return fetchApi<AIAnswerResponse>(`trivia/${countryId}/check-answer/`, {
+    ): Promise<ApiResponse<TriviaSessionState>> => {
+      return fetchApi<TriviaSessionState>("session/answer/", {
         method: "POST",
         body: JSON.stringify({
           user_answer: userAnswer,
-          game_mode: gameMode,
           is_skipped: isSkipped,
         }),
       });
     },
 
-    getFunFact: (countryId: number): Promise<ApiResponse<{ fact: string }>> => {
-      return fetchApi<{ fact: string }>(`trivia/${countryId}/fun-fact/`);
+    next: (): Promise<ApiResponse<TriviaSessionState>> => {
+      return fetchApi<TriviaSessionState>("session/next/", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
     },
-  },
 
-  aiQuiz: {
-    generate: (topic: string): Promise<ApiResponse<AIQuestion[]>> => {
-      const endpoint = `ai-quiz/generate/?topic=${encodeURIComponent(topic)}`;
-      return fetchApi<AIQuestion[]>(endpoint);
-    },
-    checkAnswer: (
-      questionId: number,
-      userAnswer: string,
-    ): Promise<ApiResponse<AIQuizAnswerResponse>> => {
-      return fetchApi<AIQuizAnswerResponse>(
-        `ai-quiz/${questionId}/check-answer/`,
-        {
-          method: "POST",
-          body: JSON.stringify({ user_answer: userAnswer }),
-        },
-      );
+    menu: (): Promise<ApiResponse<TriviaSessionState>> => {
+      return fetchApi<TriviaSessionState>("session/menu/", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
     },
   },
 

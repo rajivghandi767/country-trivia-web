@@ -321,3 +321,202 @@ class ReportedIssueSecurityTests(TestCase):
         self.assertEqual(response.status_code, HTTPStatus.CREATED)
         self.assertEqual(ReportedIssue.objects.count(), 1)
 
+
+class TriviaSessionTests(TestCase):
+    def setUp(self) -> None:
+        cache.clear()
+        self.client = APIClient()
+        self.sa = Country.objects.create(
+            name="South Africa",
+            capital="Pretoria|Cape Town|Bloemfontein",
+            continent="Africa",
+        )
+        self.uk = Country.objects.create(
+            name="United Kingdom",
+            capital="London",
+            continent="Europe",
+        )
+        CountryFunFact.objects.create(
+            country=self.sa,
+            fact_text="South Africa has three capital cities.",
+            is_ai_generated=False,
+        )
+        CountryFunFact.objects.create(
+            country=self.uk,
+            fact_text="London was founded by the Romans as Londinium.",
+            is_ai_generated=False,
+        )
+        self.topic = QuizTopic.objects.create(name="Formula 1")
+        for i in range(10):
+            QuizQuestion.objects.create(
+                topic=self.topic,
+                question_text=f"F1 Question {i}?",
+                options=["Ferrari", "McLaren", "Mercedes", "Williams"],
+                correct_answer="Ferrari",
+                fun_fact=f"F1 Fact {i}",
+            )
+
+    def test_initial_session_returns_menu_topics_and_csrf(self) -> None:
+        response = self.client.get("/api/session/")
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        data = response.json()
+        self.assertEqual(data["status_state"], "menu")
+        self.assertIsNone(data["game_mode"])
+        self.assertFalse(data["is_game_over"])
+        self.assertEqual(data["high_scores"], {"capital": 0, "country": 0})
+        self.assertGreaterEqual(len(data["available_topics"]), 3)
+        self.assertTrue(data["csrf_token"])
+
+    def test_capital_session_full_lifecycle_refresh_and_high_score(self) -> None:
+        start_resp = self.client.post(
+            "/api/session/start/", {"mode": "capital"}, format="json"
+        )
+        self.assertEqual(start_resp.status_code, HTTPStatus.OK)
+        state = start_resp.json()
+        self.assertEqual(state["status_state"], "playing")
+        self.assertEqual(state["total_count"], 2)
+        self.assertEqual(state["current_question_number"], 1)
+        self.assertNotIn("Pretoria", json.dumps(state))
+        self.assertNotIn("London", json.dumps(state))
+
+        # Answer first question correctly based on prompt
+        first_prompt = state["current_question"]["prompt"]
+        first_answer = "Pretoria" if "South Africa" in first_prompt else "London"
+
+        ans1 = self.client.post(
+            "/api/session/answer/", {"user_answer": first_answer}, format="json"
+        )
+        self.assertEqual(ans1.status_code, HTTPStatus.OK)
+        s1 = ans1.json()
+        self.assertTrue(s1["is_answered"])
+        self.assertEqual(s1["score"], 1)
+        self.assertEqual(s1["accuracy_percentage"], 100)
+        self.assertEqual(s1["last_result"]["type"], "correct")
+        self.assertTrue(s1["last_result"]["fun_fact"])
+
+        # Duplicate submission for the same question is rejected
+        dup = self.client.post(
+            "/api/session/answer/", {"user_answer": first_answer}, format="json"
+        )
+        self.assertEqual(dup.status_code, HTTPStatus.BAD_REQUEST)
+
+        # Refreshing mid-game preserves authoritative Redis state
+        refreshed = self.client.get("/api/session/").json()
+        self.assertEqual(refreshed["score"], 1)
+        self.assertTrue(refreshed["is_answered"])
+
+        # Advance to second question, cannot advance again before answering
+        next1 = self.client.post("/api/session/next/", {}, format="json")
+        self.assertEqual(next1.status_code, HTTPStatus.OK)
+        self.assertEqual(next1.json()["current_question_number"], 2)
+        self.assertFalse(next1.json()["is_answered"])
+
+        premature_next = self.client.post("/api/session/next/", {}, format="json")
+        self.assertEqual(premature_next.status_code, HTTPStatus.BAD_REQUEST)
+
+        # Skip second question
+        ans2 = self.client.post(
+            "/api/session/answer/",
+            {"user_answer": "", "is_skipped": True},
+            format="json",
+        )
+        self.assertEqual(ans2.status_code, HTTPStatus.OK)
+        self.assertIsNone(ans2.json()["last_result"]["type"])
+        self.assertEqual(ans2.json()["score"], 1)
+        self.assertEqual(ans2.json()["accuracy_percentage"], 50)
+
+        # Advance into game over and verify high score update
+        over = self.client.post("/api/session/next/", {}, format="json")
+        self.assertEqual(over.status_code, HTTPStatus.OK)
+        over_data = over.json()
+        self.assertEqual(over_data["status_state"], "game_over")
+        self.assertTrue(over_data["is_game_over"])
+        self.assertEqual(over_data["high_scores"]["capital"], 1)
+        self.assertIsNone(over_data["current_question"])
+
+        # Returning to menu clears run while preserving high scores
+        menu = self.client.post("/api/session/menu/", {}, format="json")
+        self.assertEqual(menu.status_code, HTTPStatus.OK)
+        menu_data = menu.json()
+        self.assertEqual(menu_data["status_state"], "menu")
+        self.assertEqual(menu_data["score"], 0)
+        self.assertEqual(menu_data["high_scores"]["capital"], 1)
+
+    def test_country_session_does_not_leak_answer_before_grading(self) -> None:
+        start_resp = self.client.post(
+            "/api/session/start/", {"mode": "country"}, format="json"
+        )
+        self.assertEqual(start_resp.status_code, HTTPStatus.OK)
+        data = start_resp.json()
+        self.assertIsNone(data["current_question"]["report_country_name"])
+        serialized = json.dumps(data)
+        self.assertNotIn("South Africa", serialized)
+        self.assertNotIn("United Kingdom", serialized)
+
+        # Skip reveals country name cleanly for issue reporting
+        ans = self.client.post(
+            "/api/session/answer/",
+            {"user_answer": "", "is_skipped": True},
+            format="json",
+        )
+        self.assertEqual(ans.status_code, HTTPStatus.OK)
+        self.assertIn(
+            ans.json()["current_question"]["report_country_name"],
+            ("South Africa", "United Kingdom"),
+        )
+
+    def test_ai_quiz_session_does_not_leak_answer_and_grades_server_side(self) -> None:
+        start_resp = self.client.post(
+            "/api/session/start/",
+            {"mode": "ai-quiz", "topic": "Formula 1"},
+            format="json",
+        )
+        self.assertEqual(start_resp.status_code, HTTPStatus.OK)
+        data = start_resp.json()
+        self.assertEqual(data["total_count"], 10)
+        self.assertEqual(data["current_question"]["input_type"], "multiple_choice")
+        self.assertNotIn("correct_answer", json.dumps(data))
+        self.assertNotIn("F1 Fact", json.dumps(data))
+
+        ans = self.client.post(
+            "/api/session/answer/", {"user_answer": "Ferrari"}, format="json"
+        )
+        self.assertEqual(ans.status_code, HTTPStatus.OK)
+        ans_data = ans.json()
+        self.assertEqual(ans_data["score"], 1)
+        self.assertEqual(ans_data["last_result"]["type"], "correct")
+        self.assertEqual(ans_data["last_result"]["message"], "Correct!")
+        self.assertIn("F1 Fact", ans_data["last_result"]["fun_fact"])
+
+    def test_session_invalid_mode_and_missing_topic_return_400(self) -> None:
+        bad_mode = self.client.post(
+            "/api/session/start/", {"mode": "invalid"}, format="json"
+        )
+        self.assertEqual(bad_mode.status_code, HTTPStatus.BAD_REQUEST)
+
+        missing_topic = self.client.post(
+            "/api/session/start/",
+            {"mode": "ai-quiz", "topic": "Nonexistent Topic"},
+            format="json",
+        )
+        self.assertEqual(missing_topic.status_code, HTTPStatus.BAD_REQUEST)
+
+    def test_session_endpoints_enforce_csrf_token(self) -> None:
+        csrf_client = APIClient(enforce_csrf_checks=True)
+        get_resp = csrf_client.get("/api/session/")
+        self.assertEqual(get_resp.status_code, HTTPStatus.OK)
+        token = get_resp.json()["csrf_token"]
+
+        blocked = csrf_client.post(
+            "/api/session/start/", {"mode": "capital"}, format="json"
+        )
+        self.assertEqual(blocked.status_code, HTTPStatus.FORBIDDEN)
+
+        allowed = csrf_client.post(
+            "/api/session/start/",
+            {"mode": "capital"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(allowed.status_code, HTTPStatus.OK)
+

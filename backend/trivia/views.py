@@ -2,7 +2,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 from django.db.models import QuerySet
+from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_protect
 from rest_framework import mixins, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -17,6 +20,7 @@ from .constants import (
 )
 from .models import Country, QuizQuestion, ReportedIssue
 from .serializers import CountrySerializer, ReportedIssueSerializer
+from .session_engine import TriviaSessionEngine
 from . import ai_service
 
 logger = logging.getLogger(__name__)
@@ -180,6 +184,104 @@ class AIQuizViewSet(viewsets.ViewSet):
             "correct_answer": question.correct_answer,
             "fun_fact": question.fun_fact,
         })
+
+
+class TriviaSessionViewSet(viewsets.ViewSet):
+    """Server-authoritative trivia session lifecycle backed by Django cache/Redis."""
+
+    throttle_scope = "ai"
+
+    @staticmethod
+    def _ensure_session_key(request: Request) -> str:
+        if not request.session.session_key:
+            request.session.create()
+            request.session["initialized"] = True
+        return str(request.session.session_key)
+
+    def list(self, request: Request) -> Response:
+        session_key = self._ensure_session_key(request)
+        state = TriviaSessionEngine.load(session_key)
+        TriviaSessionEngine.save(session_key, state)
+        csrf_token = get_token(request)
+        return Response(
+            TriviaSessionEngine.serialize_for_api(state, csrf_token=csrf_token)
+        )
+
+    @method_decorator(csrf_protect)
+    @action(detail=False, methods=["post"])
+    def start(self, request: Request) -> Response:
+        session_key = self._ensure_session_key(request)
+        state = TriviaSessionEngine.load(session_key)
+        payload = request.data if isinstance(request.data, dict) else {}
+        mode = str(payload.get("mode", "")).strip()
+        raw_topic = payload.get("topic")
+        topic = str(raw_topic).strip() if raw_topic is not None else None
+
+        try:
+            next_state = TriviaSessionEngine.start_game(state, mode, topic=topic)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        TriviaSessionEngine.save(session_key, next_state)
+        csrf_token = get_token(request)
+        return Response(
+            TriviaSessionEngine.serialize_for_api(next_state, csrf_token=csrf_token)
+        )
+
+    @method_decorator(csrf_protect)
+    @action(
+        detail=False,
+        methods=["post"],
+        throttle_classes=[ScopedRateThrottle],
+    )
+    def answer(self, request: Request) -> Response:
+        session_key = self._ensure_session_key(request)
+        state = TriviaSessionEngine.load(session_key)
+        payload = request.data if isinstance(request.data, dict) else {}
+        user_answer = str(payload.get("user_answer", ""))
+        is_skipped = bool(payload.get("is_skipped", False))
+
+        try:
+            next_state = TriviaSessionEngine.submit_answer(
+                state, user_answer, is_skipped=is_skipped
+            )
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        TriviaSessionEngine.save(session_key, next_state)
+        csrf_token = get_token(request)
+        return Response(
+            TriviaSessionEngine.serialize_for_api(next_state, csrf_token=csrf_token)
+        )
+
+    @method_decorator(csrf_protect)
+    @action(detail=False, methods=["post"], url_path="next")
+    def next_question(self, request: Request) -> Response:
+        session_key = self._ensure_session_key(request)
+        state = TriviaSessionEngine.load(session_key)
+
+        try:
+            next_state = TriviaSessionEngine.advance_question(state)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        TriviaSessionEngine.save(session_key, next_state)
+        csrf_token = get_token(request)
+        return Response(
+            TriviaSessionEngine.serialize_for_api(next_state, csrf_token=csrf_token)
+        )
+
+    @method_decorator(csrf_protect)
+    @action(detail=False, methods=["post"])
+    def menu(self, request: Request) -> Response:
+        session_key = self._ensure_session_key(request)
+        state = TriviaSessionEngine.load(session_key)
+        next_state = TriviaSessionEngine.return_to_menu(state)
+        TriviaSessionEngine.save(session_key, next_state)
+        csrf_token = get_token(request)
+        return Response(
+            TriviaSessionEngine.serialize_for_api(next_state, csrf_token=csrf_token)
+        )
 
 
 class ReportedIssueViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):

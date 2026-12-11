@@ -7,6 +7,18 @@ from typing import Final
 class GameMode(StrEnum):
     CAPITAL = "capital"
     COUNTRY = "country"
+    AI_QUIZ = "ai-quiz"
+
+
+class SessionStatus(StrEnum):
+    MENU = "menu"
+    PLAYING = "playing"
+    GAME_OVER = "game_over"
+
+
+class ResultType(StrEnum):
+    CORRECT = "correct"
+    INCORRECT = "incorrect"
 
 
 class GradingMethod(StrEnum):
@@ -32,7 +44,9 @@ QUIZ_BATCH_SIZE: Final[int] = 15
 ALL_CAPITALS_MAP_CACHE_KEY: Final[str] = "all_capitals_map"
 AI_CAPITAL_CACHE_KEY_PREFIX: Final[str] = "ai_capital"
 AI_COUNTRY_CACHE_KEY_PREFIX: Final[str] = "ai_country"
+SESSION_STATE_CACHE_KEY_PREFIX: Final[str] = "trivia_session:"
 CAPITAL_MAP_CACHE_TTL: Final[int] = 86400  # 24 hours
+SESSION_STATE_TTL: Final[int] = 86400  # 24 hours
 MAX_ISSUE_NOTE_LENGTH: Final[int] = 1000
 DISCORD_TIMEOUT_SECONDS: Final[int] = 10
 DISCORD_SUCCESS_COLOR: Final[int] = 0x2ECC71
@@ -68,10 +82,13 @@ GEMINI_BATCH_RETRY_EXP_BASE: Final[float] = 2.0
 GEMINI_BATCH_RETRY_JITTER: Final[float] = 1.0
 
 # Core AI Quiz Categories
-CORE_QUIZ_TOPICS: Final[tuple[str, ...]] = (
-    "Formula 1",
-    "Caribbean History",
-    "English Premier League",
+QUIZ_TOPIC_OPTIONS: Final[tuple[dict[str, str], ...]] = (
+    {"topic": "Formula 1", "label": "F1 🏎️"},
+    {"topic": "English Premier League", "label": "English Premier League ⚽"},
+    {"topic": "Caribbean History", "label": "Caribbean History 🏖️"},
+)
+CORE_QUIZ_TOPICS: Final[tuple[str, ...]] = tuple(
+    item["topic"] for item in QUIZ_TOPIC_OPTIONS
 )
 DEFAULT_QUIZ_TOPIC: Final[str] = CORE_QUIZ_TOPICS[0]
 

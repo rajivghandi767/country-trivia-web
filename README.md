@@ -12,11 +12,11 @@ A full-stack, AI-enhanced web application that tests your knowledge of world geo
 - [✨ Features](#-features)
 - [🔧 Tech Stack](#-tech-stack)
 - [🧠 Engineering Challenges & System Design](#-engineering-challenges--system-design)
-- [🚀 Deployment & Infrastructure](#-deployment--infrastructure)
+- [🚀 Deployment & Infrastructure](#-deployment--infrastructure-production)
 - [💻 Local Replication](#-local-replication)
 - [🎮 How to Play](#-how-to-play)
 - [📄 License](#-license)
-- [📬 Contact](#-contact)
+- [📬 Contact](#-lets-connect)
 
 ---
 
@@ -24,9 +24,9 @@ A full-stack, AI-enhanced web application that tests your knowledge of world geo
 
 As an avid traveler and geography enthusiast, I built **Country Trivia Web** as the web-based evolution of my original [Country Trivia CLI project](https://github.com/rajivghandi767/country-trivia-cli). It is designed to challenge users' geography skills by asking them to match countries to their capitals and vice versa.
 
-To elevate the application beyond a simple CRUD app, I integrated **Google's Generative AI (Gemini)**. The AI implementation provides intelligent, context-aware answer grading, dynamically generates fun facts, and creates entirely new multiple-choice quizzes on the fly.
+To elevate the application beyond a simple CRUD app, I integrated **Google's Generative AI (Gemini)**. The AI implementation provides intelligent, context-aware answer grading and powers scheduled offline batch generation of fun facts and multiple-choice quizzes stored in PostgreSQL.
 
-This project demonstrates my self-taught journey into software engineering—highlighting my ability to integrate third-party LLMs into a traditional REST architecture, architect efficient database caching strategies, manage complex frontend state in React, and deploy a robust full-stack application.
+This project demonstrates my self-taught journey into software engineering—highlighting my ability to integrate third-party LLMs into a traditional REST architecture, build a Redis-backed Smart Server / Dumb Client game engine, architect efficient caching strategies, and deploy a robust full-stack application.
 
 ---
 
@@ -34,8 +34,8 @@ This project demonstrates my self-taught journey into software engineering—hig
 
 - **Classic Game Modes**: Test knowledge in "Guess the Capital" or "Guess the Country" modes.
 - **Dynamic AI Content Generation**: The backend prompts the LLM to generate unique "Did you know?" facts, ensuring no two playthroughs are exactly the same.
-- **On-Demand AI Quizzes**: Features dynamically generated, multiple-choice quizzes on diverse topics (e.g., Formula 1, World Football, Caribbean History).
-- **State Management & Persistence (Smart Server / Dumb Client)**: The backend (`GameEngine.serialize_for_api` and `/api/score/`) computes all session progress and accuracy metrics (`is_game_over`, `status_state`, `accuracy_percentage`, `total_count`), while the frontend renders server-provided state and deduplicates cross-component portfolio metadata requests (`usePortfolioData`).
+- **Pre-Generated AI Quizzes**: Samples 10 multiple-choice questions per run from PostgreSQL pools populated nightly by `trivia-scheduler` across Formula 1, English Premier League, and Caribbean History.
+- **State Management & Persistence (Smart Server / Dumb Client)**: The backend (`TriviaSessionEngine` behind `/api/session/`, `/api/session/start/`, `/api/session/answer/`, `/api/session/next/`, and `/api/session/menu/`) persists active game state, question decks, scores, high scores, and accuracy metrics (`status_state`, `is_game_over`, `accuracy_percentage`, `total_count`) in Redis via `HttpOnly` Django sessions with CSRF protection. The React frontend renders server-provided state with zero client-side game logic or `localStorage` scoring, seamlessly surviving page refreshes while deduplicating cross-component portfolio metadata requests (`usePortfolioData`).
 
 ---
 
@@ -75,7 +75,7 @@ Building this application required solving several interesting technical challen
   - _Tier 2 (Fuzzy String Matching)_: If an exact match fails, the system applies an algorithmic fuzzy matching layer (e.g., evaluating Levenshtein distance). This catches minor typos and misspellings locally, entirely bypassing network overhead.
   - _Tier 3 (AI Semantic Fallback)_: If the answer fails the local heuristic and fuzzy checks, it is routed to the Gemini LLM. The AI acts as a semantic judge, parsing edge cases like native language names or partial geographic matches.
 
-- **Data Integrity, Endpoint Security & Answer-Key Masking (Smart Server / Dumb Client)**: Implementing logic to handle edge cases in geography data (e.g., countries with multiple capitals, recently renamed nations) to ensure the database remains accurately synced with the AI's knowledge base. During active gameplay, the backend masks target answer fields (`capital` in "Guess the Capital" mode and `name` in "Guess the Country" mode) in the `/api/trivia/` payload so answers cannot be inspected in browser network traffic, and returns grading feedback, skip reveals, and fun facts in a single atomic `POST /api/trivia/{id}/check-answer/` round-trip. Issue reporting (`POST /api/report/`) is locked down with DRF `ScopedRateThrottle` (`20/hour`) and strict `1000`-character length validation.
+- **Data Integrity, Endpoint Security & Answer-Key Masking (Smart Server / Dumb Client)**: Implementing logic to handle edge cases in geography data (e.g., countries with multiple capitals, recently renamed nations) to ensure the database remains accurately synced with the AI's knowledge base. During active gameplay, `TriviaSessionEngine` keeps full question decks and answer keys strictly server-side in Redis—sending only the active prompt to the browser and revealing answers, feedback, and fun facts atomically on `POST /api/session/answer/`. Standalone `/api/trivia/` payloads also mask target answer fields (`capital` by default, or `name` in country mode). Issue reporting (`POST /api/report-issue/`) is locked down with DRF `ScopedRateThrottle` (`20/hour`) and strict `1000`-character length validation.
 
 
 ### Performance & Scaling
@@ -83,8 +83,8 @@ Building this application required solving several interesting technical challen
 Integrating Large Language Models (LLMs) like Gemini AI into a real-time web application introduces immense latency (5-10s per request) and variable API costs. To achieve a zero-latency user experience, this app implements **Multi-Tiered Heuristics & Materialized Pre-Computation**:
 
 1. **Background Materialization:** The `generate_fun_facts` and `generate_quiz_questions` commands run asynchronously via the in-app `trivia-scheduler` service (`python manage.py run_scheduler`) at off-peak hours (`02:30 AM` `America/New_York`), completely decoupling slow AI generation from the user's web request lifecycle. Gemini calls use SDK exponential-backoff retries (`HttpRetryOptions` — bounded for interactive web requests, more patient for nightly batches) to absorb transient `503` capacity spikes, and quiz pool rotation executes atomically *after* generation succeeds so API errors or duplicates never shrink the question pool.
-2. **Deterministic & Fuzzy Graders:** User answers are first evaluated using `O(1)` lookup maps (cached indefinitely in Redis) and Levenshtein distance algorithms (RapidFuzz), instantly grading 95% of answers without touching the AI.
-3. **Memoized LLM Fallback:** When semantic edge cases necessitate an actual AI evaluation, the exact prompt, answer, and result are permanently cached in Redis via an MD5 hash. Identical future guesses bypass the API entirely, capping financial costs and guaranteeing sub-second grading.
+2. **Deterministic & Fuzzy Graders:** User answers are first evaluated using `O(1)` lookup maps (cached in Redis with a 24-hour TTL) and Levenshtein distance algorithms (RapidFuzz), instantly grading 95% of answers without touching the AI.
+3. **Memoized LLM Fallback:** When semantic edge cases necessitate an actual AI evaluation, the validated grading result is cached in Redis keyed by an MD5 hash of the normalized `(country_name, user_answer)` pair. Identical future guesses bypass the API entirely, capping financial costs and guaranteeing sub-second grading.
 
 ---
 
@@ -97,8 +97,8 @@ This project is continuously deployed to my [Home Lab](https://github.com/rajivg
 > **CI/CD Evolution:** This project is deployed using a decentralized **GitHub Actions** edge runner, having migrated from a legacy Jenkins/JVM monolith to optimize compute overhead and security. 
 > The legacy Groovy pipelines have been preserved for historical context in the [`archive/jenkins-pipeline`](https://github.com/rajivghandi767/country-trivia-web/tree/archive/jenkins-pipeline) branch.
 
-- **Consolidated Edge Nginx Container**: In production, a multi-stage `trivia-nginx` image compiles and serves the static React SPA directly from `/usr/share/nginx/html` while reverse-proxying `/api/`, `/admin/`, and `/health/` to `trivia-backend` over HTTP/1.1 keepalive connections—eliminating redundant inner Nginx hops on the Raspberry Pi 4B.
-- **Automated Event-Driven CI/CD & In-App AI Scheduler**: GitHub Actions watches the `main` branch. Upon commit, `Test Suite` runs backend unit tests, `Dockerfile.prod` + `gunicorn --check-config` verification, and frontend `npm ci` + `eslint` + `tsc -b && vite build` + `vitest` checks, then builds and pushes Docker images to GitHub Container Registry and immediately deploys to the Raspberry Pi via host-serialized (`flock`) rolling restarts (`deploy.yml`). Separately, the containerized in-app `trivia-scheduler` service runs `generate_fun_facts` and `generate_quiz_questions` daily at **`02:30 AM` (`America/New_York`)** inside the production Docker stack, dispatching ✅ success / 🚨 failure embeds directly to `#data-pipeline` (`DISCORD_DATAPIPES_WEBHOOK_URL`) while player bug reports route to `#bug-reports` (`DISCORD_BUG_WEBHOOK_URL`).
+- **Consolidated Edge Nginx Container**: In production, a multi-stage `trivia-nginx` image compiles and serves the static React SPA directly from `/usr/share/nginx/html` while reverse-proxying `/api/` and `/health/` to `trivia-backend` over HTTP/1.1 keepalive connections—eliminating redundant inner Nginx hops on the Raspberry Pi 4B.
+- **Automated Event-Driven CI/CD & In-App AI Scheduler**: GitHub Actions watches the `main` branch. Upon commit, `Test Suite` runs backend unit tests, `mypy .` static type checking, `Dockerfile.prod` + `gunicorn --check-config` verification, and frontend `npm ci` + `eslint` + `tsc -b && vite build` + `vitest` checks, then builds and pushes Docker images to GitHub Container Registry and immediately deploys to the Raspberry Pi via host-serialized (`flock`) rolling restarts (`deploy.yml`). Separately, the containerized in-app `trivia-scheduler` service runs `generate_fun_facts` and `generate_quiz_questions` daily at **`02:30 AM` (`America/New_York`)** inside the production Docker stack, dispatching ✅ success / 🚨 failure embeds directly to `#data-pipeline` (`DISCORD_DATAPIPES_WEBHOOK_URL`) while player bug reports route to `#bug-reports` (`DISCORD_BUG_WEBHOOK_URL`).
 
 - **Secure Secrets & Data Tiering**: API keys (like the Gemini API key) and database credentials are dynamically injected at runtime via HashiCorp Vault. The PostgreSQL database operates on a completely isolated `database` Docker network, ensuring the data layer is fully abstracted from public ingress.
 - **Observability**: Real-time application metrics and container health are continuously scraped by Prometheus and visualized on customized Grafana dashboards.
