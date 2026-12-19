@@ -18,6 +18,7 @@ from trivia.ai_service import (
 from trivia.constants import GEMINI_WEB_RETRY_ATTEMPTS
 from trivia.management.commands.run_scheduler import (
     _USEasternTZ,
+    close_idle_db_connections,
     compute_next_run,
     execute_pipeline_once,
     post_discord_alert,
@@ -337,3 +338,69 @@ class SchedulerTests(TestCase):
             timestamp_iso="2026-11-16T07:30:00Z",
         )
         self.assertFalse(ok)
+
+    @patch("trivia.management.commands.run_scheduler.connections")
+    @patch("trivia.management.commands.run_scheduler.close_old_connections")
+    def test_close_idle_db_connections_skips_atomic_blocks(
+        self, mock_close_old: MagicMock, mock_connections: MagicMock
+    ) -> None:
+        idle_conn = MagicMock(in_atomic_block=False)
+        atomic_conn = MagicMock(in_atomic_block=True)
+        mock_connections.all.return_value = [idle_conn, atomic_conn]
+
+        close_idle_db_connections()
+
+        mock_close_old.assert_called_once_with()
+        mock_connections.all.assert_called_once_with(initialized_only=True)
+        idle_conn.close.assert_called_once_with()
+        atomic_conn.close.assert_not_called()
+
+    @patch("trivia.management.commands.run_scheduler.close_idle_db_connections")
+    @patch("trivia.management.commands.run_scheduler.close_old_connections")
+    @patch("trivia.notifications.urllib.request.urlopen")
+    def test_execute_pipeline_once_refreshes_and_closes_db_connections(
+        self,
+        mock_urlopen: MagicMock,
+        mock_close_old: MagicMock,
+        mock_close_idle: MagicMock,
+    ) -> None:
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_urlopen.return_value = mock_response
+
+        times = iter(
+            [
+                datetime(2026, 11, 16, 7, 30, 0, tzinfo=timezone.utc),
+                datetime(2026, 11, 16, 7, 31, 0, tzinfo=timezone.utc),
+            ]
+        )
+        execute_pipeline_once(
+            scheduled_utc=datetime(2026, 11, 16, 7, 30, 0, tzinfo=timezone.utc),
+            runner=lambda _name: None,
+            now_fn=lambda: next(times),
+            webhook_url="https://discord.example.com/datapipes",
+        )
+        self.assertEqual(mock_close_old.call_count, 2)
+        mock_close_idle.assert_called_once_with()
+
+        mock_close_old.reset_mock()
+        mock_close_idle.reset_mock()
+
+        def fail_first(_name: str) -> None:
+            raise RuntimeError("server closed the connection unexpectedly")
+
+        fail_times = iter(
+            [
+                datetime(2026, 11, 16, 7, 30, 0, tzinfo=timezone.utc),
+                datetime(2026, 11, 16, 7, 30, 1, tzinfo=timezone.utc),
+            ]
+        )
+        with self.assertRaises(CommandError):
+            execute_pipeline_once(
+                scheduled_utc=datetime(2026, 11, 16, 7, 30, 0, tzinfo=timezone.utc),
+                runner=fail_first,
+                now_fn=lambda: next(fail_times),
+                webhook_url="https://discord.example.com/datapipes",
+            )
+        mock_close_old.assert_called_once_with()
+        mock_close_idle.assert_called_once_with()
